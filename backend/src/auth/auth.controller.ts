@@ -35,6 +35,13 @@ export class AuthController {
     return this.auth.refresh(dto.refreshToken);
   }
 
+  @Post('adult')
+  @HttpCode(200)
+  @UseGuards(JwtAuthGuard)
+  adult(@Req() req: { user: { id: string } }) {
+    return this.auth.confirmAdult(req.user.id);
+  }
+
   @Get('me')
   @UseGuards(JwtAuthGuard)
   me(@Req() req: { user: { id: string } }) {

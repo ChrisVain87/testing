@@ -21,6 +21,8 @@ model User {
   username     String             @unique
   passwordHash String
   isBanned     Boolean            @default(false)
+  /// When they declared to be 18 or older
+  adultAt      DateTime?
   createdAt    DateTime           @default(now())
   creature     Creature?
   reports      ModerationReport[]

@@ -1,4 +1,4 @@
-import type { AssetInfo, BuildView, ChunkPayload, Contest, CreatureView, PastContest, Placement, PlotInfo, Me, Memory, TopBiome, User, WorldEvent } from '../types';
+import type { Showdown, AssetInfo, BuildView, ChunkPayload, Contest, CreatureView, PastContest, Placement, PlotInfo, Me, Memory, TopBiome, User, WorldEvent } from '../types';
 
 const KEY = 'creature-world';
 export interface Tokens { accessToken: string; refreshToken: string }
@@ -68,10 +68,13 @@ async function call<T>(method: string, path: string, body?: unknown, retry = tru
 type Session = Tokens & { user: User };
 export interface Brain { provider: string; model?: string; apiKey?: string }
 
+const game = (method: string, path: string, body?: object) => call<{ game: Showdown | null }>(method, `/showdown${path}`, body).then((r) => r.game);
+
 export const api = {
-  register: (b: { email: string; username: string; password: string }) => call<Session>('POST', '/auth/register', b),
+  register: (b: { email: string; username: string; password: string; adult: boolean }) => call<Session>('POST', '/auth/register', b),
   login: (b: { email: string; password: string }) => call<Session>('POST', '/auth/login', b),
   user: () => call<User>('GET', '/auth/me'),
+  confirmAdult: () => call<User>('POST', '/auth/adult'),
   me: () => call<Me>('GET', '/creatures/me'),
   create: (b: Brain & { name: string; preset: string; colorVariant: number; systemPrompt: string }) => call<Me>('POST', '/creatures', b),
   prompt: (systemPrompt: string) => call<{ promptCooldownEndsAt: string }>('PATCH', '/creatures/me/prompt', { systemPrompt }),
@@ -106,6 +109,12 @@ export const api = {
   leaveContest: () => call<{ contest: Contest }>('DELETE', '/contests/current/entry').then((r) => r.contest),
   rate: (id: string, stars: number) => call<{ stars: number }>('PUT', `/contests/entries/${id}/rating`, { stars }),
   reportEntry: (id: string, reason: string) => call<void>('POST', `/contests/entries/${id}/report`, { reason }),
+  showdown: {
+    mine: () => game('GET', ''), open: () => game('POST', ''), join: (code: string) => game('POST', '/join', { code }), start: () => game('POST', '/start'),
+    settings: (s: { minutes?: number; theme?: string; builds?: boolean }) => game('PATCH', '', s), order: (text: string) => game('POST', '/order', { text }),
+    ready: () => game('POST', '/ready'), vote: (b: { best: string | null; funny: string | null }) => game('PUT', '/vote', b),
+    leave: () => call<void>('DELETE', '/showdown'), react: (kind: string) => call<void>('POST', '/showdown/react', { kind }), keep: () => call<void>('POST', '/showdown/keep'),
+  },
   undoBuild: () => call<BuildView>('POST', '/build/undo'),
   clearBuild: () => call<BuildView>('DELETE', '/build'),
   renameBuild: (title: string) => call<BuildView>('PATCH', '/build', { title }),

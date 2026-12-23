@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { SPECIES, speciesOf } from '../creatures/species';
 import { api, type Brain } from '../net/api';
-import { go, openShow, play, signIn, signOut, useGame } from '../state';
+import { enter, go, invited, openShow, play, signIn, signOut, useGame } from '../state';
 import { BrainPicker, BRAINS, brainReady } from './Brain';
 import { Icon, Note, Portrait } from './bits';
 
@@ -17,9 +17,9 @@ export function Landing() {
   return (
     <main className="landing">
       <h1>Creature<br />World</h1>
-      <p className="lead">Hatch a small creature and tell it what to build. The AI of your choice shapes it in 3D, or you bring your own models, in a world where everyone can come and look.</p>
+      <p className="lead">{invited() ? 'You are invited to a showdown. Same theme, three orders, a few minutes. Your creature builds it, your friends judge it.' : 'You think it up, your creature builds it in 3D, your friends judge it. Challenge them to a showdown, or build something lasting in a world everyone can visit.'}</p>
       <div className="row">
-        <button className="btn big" onClick={() => (user ? go('create') : go('auth'))}>Hatch a creature</button>
+        <button className="btn big" onClick={() => (user ? go('create') : go('auth'))}>{invited() ? 'Join the showdown' : 'Hatch a creature'}</button>
         {!user && <button className="btn ghost big" onClick={() => go('auth')}>Sign in</button>}
       </div>
       <p className="live">
@@ -31,6 +31,7 @@ export function Landing() {
         <p className="live">Contest: <b>{contest.theme}</b>. {contest.stage === 'voting' && contest.entries.length > 0
           ? <button className="link" onClick={() => void openShow(contest)}>See the entries</button> : 'Join in with your own creature.'}</p>
       )}
+      <p className="live">For ages 18 and up.</p>
     </main>
   );
 }
@@ -47,7 +48,7 @@ export function Auth() {
     try {
       await signIn(await (mode === 'login'
         ? api.login({ email: f.email, password: f.password })
-        : api.register({ email: f.email, username: f.username, password: f.password })));
+        : api.register({ email: f.email, username: f.username, password: f.password, adult: f.adult === 'on' })));
     } catch (err) {
       setError((err as Error).message);
       setBusy(false);
@@ -63,6 +64,7 @@ export function Auth() {
         )}
         <label>Email<input name="email" type="email" autoComplete="email" required /></label>
         <label>Password<input name="password" type="password" required minLength={mode === 'register' ? 8 : 1} autoComplete={mode === 'login' ? 'current-password' : 'new-password'} /></label>
+        {mode === 'register' && <label className="check"><input name="adult" type="checkbox" required />I am 18 or older</label>}
         {error && <Note>{error}</Note>}
         <button className="btn big" disabled={busy}>{mode === 'login' ? 'Sign in' : 'Create account'}</button>
       </form>
@@ -70,6 +72,22 @@ export function Auth() {
         {mode === 'login' ? 'New here? ' : 'Been here before? '}
         <button className="link" onClick={() => { setMode(mode === 'login' ? 'register' : 'login'); setError(''); }}>{mode === 'login' ? 'Create an account' : 'Sign in'}</button>
       </p>
+    </main>
+  );
+}
+
+/** For accounts from before we asked. */
+export function Adult() {
+  const [error, setError] = useState('');
+  return (
+    <main className="sheet narrow">
+      <h2>One question first</h2>
+      <p>Creature World is now made for adults. Are you 18 or older?</p>
+      {error && <Note>{error}</Note>}
+      <div className="row">
+        <button className="btn big" onClick={() => api.confirmAdult().then(enter).catch((e) => setError(e.message))}>Yes, I am</button>
+        <button className="btn ghost big" onClick={signOut}>No</button>
+      </div>
     </main>
   );
 }

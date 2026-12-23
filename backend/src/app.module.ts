@@ -13,6 +13,7 @@ import { CreaturesModule } from './creatures/creatures.module';
 import { DatabaseModule } from './database/database.module';
 import { LlmModule } from './llm/llm.module';
 import { ModerationModule } from './moderation/moderation.module';
+import { ShowdownModule } from './showdown/showdown.module';
 import { RealtimeModule } from './realtime/realtime.module';
 
 @Controller('health')
@@ -40,6 +41,7 @@ class HealthController {
     CreaturesModule,
     BuildModule,
     ContestModule,
+    ShowdownModule,
     RealtimeModule,
     ModerationModule,
   ],

@@ -25,7 +25,7 @@ export interface Me extends CreatureView, Omit<Vitals, keyof CreatureView> {
   promptCooldownEndsAt: string | null;
 }
 
-export interface User { id: string; username: string; email: string; hasCreature: boolean }
+export interface User { id: string; username: string; email: string; hasCreature: boolean; adult: boolean }
 export interface WorldEvent { type: string; creatureId: string; text: string; x: number; y: number; createdAt: string }
 export interface Memory { id: string; content: string; category: string; importance: number; createdAt: string }
 
@@ -63,6 +63,16 @@ export interface Contest {
   buildUntil: string; voteUntil: string; count: number; mine: { id: string; title: string } | null; entries: Entry[];
 }
 export interface PastContest { id: string; number: number; theme: string; finishedAt: string; winners: { id: string; title: string; rank: number; owner: string }[] }
+export type ShowdownPhase = 'lobby' | 'build' | 'finish' | 'reveal' | 'vote' | 'result';
+export interface ShowdownEntry { id: string; title: string; orders: string[]; mine: boolean; maker?: string; best?: number; funny?: number; points?: number }
+export interface Showdown {
+  code: string; phase: ShowdownPhase; left: number | null; round: number; minutes: number; wish: string | null; theme: string; twist: string; host: boolean; seats: number; ordersPerRound: number;
+  members: { id: string; name: string; preset: string; colorVariant: number; builds: boolean; host: boolean; me: boolean; points: number; instinct: boolean; state: '' | 'watching' | 'working' | 'thinking' | 'done' }[];
+  mine: { id: string; title: string; version: number; orders: string[]; busy: boolean; note: string | null; done: boolean } | null;
+  entries: ShowdownEntry[]; at: number; total: number; ballot: { best: string | null; funny: string | null } | null; result: { best: string[]; funny: string[] } | null;
+  /** Added here on arrival: when the phase ends, by our own clock */
+  ends: number | null;
+}
 export interface BuildMessage { id: string; role: 'you' | 'builder'; text: string; tokensIn: number; tokensOut: number; createdAt: string }
 export interface Estimate { tokensIn: number; tokensOut: [number, number]; dollars: [number, number] | null }
 export interface BuildView {

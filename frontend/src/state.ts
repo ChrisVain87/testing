@@ -1,11 +1,11 @@
 import { create } from 'zustand';
 import { api, getToken, setTokens, type Tokens } from './net/api';
 import { reconnect, socket } from './net/socket';
-import type { BuildMessage, BuildView, Contest, CreatureView, Me, User, PlotInfo, Vitals, WorldEvent } from './types';
+import type { BuildMessage, BuildView, Contest, CreatureView, Showdown, Me, User, PlotInfo, Vitals, WorldEvent } from './types';
 import type { TileInfo, WorldView } from './world/view';
 
-export type Panel = 'prompt' | 'journal' | 'news' | 'ranking' | 'contest' | 'gallery' | 'settings' | null;
-export type Phase = 'loading' | 'landing' | 'auth' | 'create' | 'game' | 'studio' | 'visit' | 'judge';
+export type Panel = 'prompt' | 'journal' | 'news' | 'ranking' | 'contest' | 'showdown' | 'gallery' | 'settings' | null;
+export type Phase = 'loading' | 'landing' | 'auth' | 'create' | 'game' | 'studio' | 'visit' | 'judge' | 'adult' | 'showdown';
 interface Toast { id: number; text: string; tone: 'good' | 'bad' | 'info' }
 
 interface State {
@@ -27,12 +27,13 @@ interface State {
   contest: Contest | null;
   /** The contest entries you are walking past, and which one is on stage */
   show: { contest: Contest; at: number } | null;
+  game: Showdown | null;
   toasts: Toast[];
   online: boolean;
 }
 
 export const useGame = create<State>(() => ({
-  phase: 'loading', user: null, me: null, panel: null, selected: null, tile: null, following: null, site: null, stage: '', visiting: null, likes: new Set(), contest: null, show: null,
+  phase: 'loading', user: null, me: null, panel: null, selected: null, tile: null, following: null, site: null, stage: '', visiting: null, likes: new Set(), contest: null, show: null, game: null,
   feed: [], toasts: [], online: true,
 }));
 const set = useGame.setState;
@@ -55,8 +56,14 @@ export function toast(text: string, tone: Toast['tone'] = 'info') {
 export const go = (phase: Phase) => set({ phase, panel: null, selected: null, tile: null });
 export const openPanel = (panel: Panel) => set((s) => ({ panel: s.panel === panel ? null : panel, selected: null, tile: null }));
 
-async function enter(user: User) {
+/** An invitation has to survive signing up and hatching a creature. */
+const INVITE = 'creature-world-invite';
+const invite = (code?: string | null) => { try { if (code === undefined) return sessionStorage.getItem(INVITE); if (code) sessionStorage.setItem(INVITE, code); else sessionStorage.removeItem(INVITE); } catch { /* private window */ } return null; };
+export const invited = () => invite();
+
+export async function enter(user: User) {
   set({ user });
+  if (!user.adult) return go('adult');
   if (!user.hasCreature) return go('create');
   const me = await api.me();
   play(me);
@@ -69,6 +76,39 @@ export function play(me: Me) {
   reconnect();
   view?.setMine(me.id);
   view?.follow(me.id, me);
+  const code = invite();
+  if (code) void joinShowdown(code);
+  else void api.showdown.mine().then((g) => g && onGame(g)).catch(() => {});
+}
+
+// ── Showdown ────────────────────────────────────────────────
+
+/** Take in the latest state of the game and put the right thing on stage. */
+export function onGame(raw: Showdown) {
+  const before = get().game;
+  const game = { ...raw, ends: raw.left === null ? null : Date.now() + raw.left };
+  if (get().phase !== 'showdown') go('showdown');
+  set({ game });
+  const at = (id: string) => `/showdown/entries/${id}`;
+  if (view) view.aside = game.phase === 'result';
+  if (game.phase === 'build' || game.phase === 'finish') {
+    if (game.mine) view?.exhibit(game.mine.id, at(game.mine.id), game.mine.version, true); else view?.exhibit('empty', '', 0);
+  } else if (game.phase === 'reveal') { const e = game.entries[game.at]; if (e) view?.exhibit(e.id, at(e.id), 1, true); }
+  else if (game.phase === 'result' && before?.phase !== 'result') { const id = game.result?.best[0] ?? game.entries[0]?.id; if (id) view?.exhibit(id, at(id)); }
+  else if (game.phase === 'lobby' && before?.phase !== 'lobby') view?.exhibit('empty', '', 0);
+}
+export const lookAt = (id: string) => view?.exhibit(id, `/showdown/entries/${id}`);
+/** Every move in the game answers with the new state. */
+export async function move(turn: Promise<Showdown | null>) {
+  try { const g = await turn; if (g) onGame(g); return true; } catch (e) { toast((e as Error).message, 'bad'); return false; }
+}
+export const openShowdown = () => move(api.showdown.open());
+export async function joinShowdown(code: string) { invite(null); return move(api.showdown.join(code.trim().toUpperCase())); }
+export async function leaveShowdown() {
+  await api.showdown.leave().catch(() => {});
+  set({ game: null });
+  if (view) view.aside = false;
+  leave();
 }
 
 const loadMine = () => Promise.all([api.likes().then((l) => set({ likes: new Set(l) })), loadContest()]).catch(() => {});
@@ -77,7 +117,10 @@ export const loadContest = () => api.contest().then((contest) => set({ contest }
 export async function boot() {
   void loadContest();
   api.events().then((feed) => set({ feed })).catch(() => {});
-  const slug = new URLSearchParams(location.search).get('plot');
+  const query = new URLSearchParams(location.search);
+  const code = query.get('showdown');
+  if (code) { invite(code.slice(0, 5)); history.replaceState(null, '', '/'); }
+  const slug = query.get('plot');
   if (slug) {
     history.replaceState(null, '', '/');
     try {
@@ -211,7 +254,7 @@ socket.on('me', (v: Vitals) => set((s) => (s.me ? { me: { ...s.me, ...v } } : s)
 socket.on('event', (e: WorldEvent) => {
   const { me } = get();
   set((s) => ({ feed: [e, ...s.feed].slice(0, 60) }));
-  if (e.creatureId === me?.id) toast(e.text, 'good');
+  if (e.creatureId === me?.id && get().phase !== 'showdown') toast(e.text, 'good');
 });
 socket.on('build', (e: { stage: string; round?: number; of?: number; message?: BuildMessage }) => {
   if (e.message) {
@@ -233,8 +276,13 @@ socket.on('plan', (p: { ok: boolean; reason?: string }) => {
   }
 });
 socket.on('contest', loadContest);
+socket.on('showdown', (g: Showdown) => { if (get().phase === 'showdown') onGame(g); });
 socket.on('plot', ({ plot }: { plot: PlotInfo }) => set((s) => ({
   ...(s.visiting?.id === plot.id && { visiting: plot }), ...(s.site?.plot.id === plot.id && { site: { ...s.site, plot } }),
 })));
-socket.on('connect', () => set({ online: true }));
+socket.on('connect', () => {
+  set({ online: true });
+  // Catch up with whatever happened while we were away
+  if (get().phase === 'showdown') void api.showdown.mine().then((g) => { if (g) onGame(g); else { toast('That showdown has ended'); set({ game: null }); leave(); } }).catch(() => {});
+});
 socket.on('disconnect', (why) => { if (why !== 'io client disconnect') set({ online: false }); });

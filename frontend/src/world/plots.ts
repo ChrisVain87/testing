@@ -126,7 +126,7 @@ export class PlotView {
   onChange: () => void = () => {};
 
   /** `at`: where the server keeps it. Contest entries are frozen copies with an address of their own. */
-  constructor(public info: PlotInfo, private readonly at = `/plots/${info.id}`) {
+  constructor(public info: PlotInfo, private readonly at = `/plots/${info.id}`, private readonly printFirst = false) {
     this.group.scale.setScalar(UNIT);
     this.group.position.set(info.cx * CHUNK + CHUNK / 2, heightOf(info.ground), info.cy * CHUNK + CHUNK / 2);
   }
@@ -138,7 +138,7 @@ export class PlotView {
     let ok = false;
     try {
       const s = await api.scene(this.at);
-      if (s.shape !== this.shape) await this.load(`/api${this.at}/shape.glb?v=${s.shape}`, this.shape > 0);
+      if (s.shape !== this.shape) await this.load(`/api${this.at}/shape.glb?v=${s.shape}`, this.shape > 0 || this.printFirst);
       this.shape = s.shape;
       this.version = s.version;
       if (!this.hold) for (const [name, p] of this.parts) p.place(s.place[name]);

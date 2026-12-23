@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { boot, setView, useGame, visit } from './state';
 import { Hud } from './ui/Hud';
 import { Show } from './ui/Contest';
+import { ShowdownScreen } from './ui/Showdown';
 import { Studio, Visit } from './ui/Studio';
-import { Auth, Create, Landing } from './ui/Welcome';
+import { Adult, Auth, Create, Landing } from './ui/Welcome';
 import { WorldView } from './world/view';
 
 /** The map lives under every screen, so moving from the landing page into the game is one camera flight. */
@@ -28,7 +29,7 @@ function World() {
   return <div className="world" ref={ref}>{failed && <p className="failed">The world can't be drawn here: {failed}</p>}</div>;
 }
 
-const SCREENS = { loading: () => null, landing: Landing, auth: Auth, create: Create, game: Hud, studio: Studio, visit: Visit, judge: Show };
+const SCREENS = { loading: () => null, landing: Landing, auth: Auth, create: Create, game: Hud, studio: Studio, visit: Visit, judge: Show, adult: Adult, showdown: ShowdownScreen };
 
 export default function App() {
   const { phase, toasts, online } = useGame();

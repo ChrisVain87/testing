@@ -23,7 +23,7 @@ export class AuthService {
     try {
       const user = await this.prisma.user.create({
         data: {
-          email: dto.email.toLowerCase(), username: dto.username, passwordHash: await bcrypt.hash(dto.password, 11),
+          email: dto.email.toLowerCase(), username: dto.username, passwordHash: await bcrypt.hash(dto.password, 11), adultAt: new Date(),
         },
       });
       return this.session(user.id);
@@ -57,10 +57,16 @@ export class AuthService {
   async me(id: string) {
     const user = await this.prisma.user.findUnique({
       where: { id },
-      select: { id: true, username: true, email: true, isBanned: true, creature: { select: { id: true } } },
+      select: { id: true, username: true, email: true, isBanned: true, adultAt: true, creature: { select: { id: true } } },
     });
     if (!user || user.isBanned) throw new UnauthorizedException();
-    return { id: user.id, username: user.username, email: user.email, hasCreature: !!user.creature };
+    return { id: user.id, username: user.username, email: user.email, hasCreature: !!user.creature, adult: !!user.adultAt };
+  }
+
+  /** For accounts from before we asked. */
+  async confirmAdult(id: string) {
+    await this.prisma.user.updateMany({ where: { id, adultAt: null }, data: { adultAt: new Date() } });
+    return this.me(id);
   }
 
   private async session(id: string) {

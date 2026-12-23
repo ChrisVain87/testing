@@ -7,6 +7,7 @@ import { ChunkStore } from '../world/chunks';
 import { CHUNK, css, timeOfDay } from '../world/terrain';
 import { ago, Bar, countdown, Icon, Medals, Note, Portrait, useNow } from './bits';
 import { ContestPanel } from './Contest';
+import { ShowdownPanel } from './Showdown';
 import { BrainPicker, BRAINS, brainReady } from './Brain';
 import { IDEAS } from './Welcome';
 
@@ -135,16 +136,16 @@ function Dock() {
   const now = useNow();
   const wait = countdown(me?.promptCooldownEndsAt, now);
   const items: [Exclude<Panel, null | 'prompt'>, string][] = [
-    ['gallery', 'Creations'], ['contest', 'Contest'], ['journal', 'Journal'], ['news', 'News'], ['ranking', 'Ranking'], ['settings', 'Settings'],
+    ['showdown', 'Showdown'], ['gallery', 'Creations'], ['contest', 'Contest'], ['journal', 'Journal'], ['news', 'News'], ['ranking', 'Ranking'], ['settings', 'Settings'],
   ];
   return (
     <nav className="dock">
       <button className="studio" onClick={openStudio}><Icon name="cube" /><span>Build</span></button>
       <button className="speak" data-ready={!wait} aria-expanded={panel === 'prompt'} onClick={() => openPanel('prompt')}>
-        <Icon name="prompt" /><span>{wait ? <>Next prompt in <b>{wait}</b></> : `Talk to ${me!.name}`}</span>
+        <Icon name="prompt" /><span>{wait ? <><i>Next prompt in </i><b>{wait}</b></> : `Talk to ${me!.name}`}</span>
       </button>
       {items.map(([id, name]) => (
-        <button key={id} aria-expanded={panel === id} onClick={() => openPanel(id)}><Icon name={id} /><span>{name}</span></button>
+        <button key={id} className={id === 'showdown' ? 'duel' : undefined} aria-expanded={panel === id} onClick={() => openPanel(id)}><Icon name={id} /><span>{name}</span></button>
       ))}
     </nav>
   );
@@ -343,7 +344,7 @@ function SettingsPanel() {
 
 const PANELS: Record<Exclude<Panel, null>, [string, () => ReactNode]> = {
   prompt: ['A word with your creature', PromptPanel], journal: ['Journal', JournalPanel], news: ['World news', NewsPanel],
-  ranking: ['Ranking', RankingPanel], contest: ['Contest', ContestPanel], gallery: ['Creations', GalleryPanel], settings: ['Settings', SettingsPanel],
+  ranking: ['Ranking', RankingPanel], contest: ['Contest', ContestPanel], showdown: ['Showdown', ShowdownPanel], gallery: ['Creations', GalleryPanel], settings: ['Settings', SettingsPanel],
 };
 
 function Drawer() {

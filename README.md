@@ -26,6 +26,19 @@ Click any part to move, turn, resize, recolour, copy or remove it. Every step ca
 
 **Sharing:** the Share button copies a link that shows a preview picture in chats and opens straight at your creation.
 
+## Showdown
+
+The heart of the game: **you think it up, your creature builds it, your friends judge it.**
+
+1. Start one from the red button and send the link. Two to eight people build, up to 24 more can watch and vote.
+2. Everyone gets the same theme with a twist, or the host makes one up. You have 3, 5 or 8 minutes and three orders for your creature.
+3. All creations go on stage one by one, without the maker's name but with the orders that led to them.
+4. Vote for the best (2 points) and the funniest (1 point). Never for your own.
+
+A failed order does not count. Builds still running when time is up get 90 seconds to finish; after that the provider may still charge for them. Rooms live in memory, so a server restart ends them. Winners earn experience when at least three people built. The themes are in `backend/src/showdown/deck.ts`.
+
+The game is made for **people of 18 and older**. Everyone declares that once; it is not verified.
+
 ## Hearts, remixes and contests
 
 **Hearts:** one per player per creation, not for your own. The gallery sorts by them.
@@ -48,6 +61,7 @@ Drag to move around, right-drag or shift-drag to turn, scroll or pinch to zoom, 
 | `backend/src/build/design.ts` | What the model is told, and how its answer is read |
 | `backend/src/build/glb.ts`, `picture.ts` | Writes and strictly checks glTF; a small software renderer that gives the model eyes and makes previews |
 | `backend/src/build/templates.ts` | Eight hand-written designs, used by Instinct and the wild creatures |
+| `backend/src/showdown` | Rooms, rounds, votes and themes |
 | `backend/src/contest` | The contest clock, entries, judging and prizes |
 | `backend/src/llm`, `simulation`, `world`, `realtime` | Creature plans, the 10 Hz simulation with A*, seeded terrain, sockets per map chunk |
 | `frontend/src/world` | Three.js: rolling land, water, sky, materials projected from three sides, the file importer |

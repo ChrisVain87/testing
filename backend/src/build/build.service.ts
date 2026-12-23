@@ -310,6 +310,17 @@ export class BuildService implements OnApplicationBootstrap {
     return this.view(ownerId);
   }
 
+  /** Put something made elsewhere on your own site. Undo brings back what stood there. */
+  async adopt(ownerId: string, parts: Parts, title: string) {
+    const mine = await this.mine(ownerId);
+    if (this.busy.has(mine.id)) throw new ConflictException('Wait until your builder is finished');
+    await this.exclusive(mine.id, async () => {
+      const now = await this.prisma.plot.findUniqueOrThrow({ where: { id: mine.id } });
+      await this.snapshot(now);
+      await this.write(now, { parts, place: {}, title: title || undefined, credit: null });
+    });
+  }
+
   async setRemixable(ownerId: string, remixable: boolean) {
     const p = await this.mine(ownerId);
     await this.prisma.plot.update({ where: { id: p.id }, data: { remixable } });

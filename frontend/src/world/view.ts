@@ -215,13 +215,15 @@ export class WorldView {
   }
   private release() { this.tour = false; this.flight = null; if (this.followId) { this.followId = null; this.onFollow(null); } }
   /** Show something on a floating island above the clouds, so every contest entry gets the same stage. */
-  exhibit(id: string) {
+  exhibit(id: string, at = `/contests/entries/${id}`, version = 1, print = false) {
+    // Same thing, newer version: update it where it stands
+    if (this.stage?.id === id) { if (version) void this.stage.view.sync({ ...this.stage.view.info, version }); return; }
     this.release();
     this.clearStage();
     const [cx, cy] = [chunkOf(this.x), chunkOf(this.y)];
     const ground = SEA + 6.5 * 132;
-    const info = { id, cx, cy, ground, version: 1, title: '' } as PlotInfo;
-    const v = new PlotView(info, `/contests/entries/${id}`);
+    const info = { id, cx, cy, ground, version, title: '' } as PlotInfo;
+    const v = new PlotView(info, at, print);
     v.onChange = () => { if (this.stage?.view === v) this.launch(this.x, this.y, this.fit() * 1.18, heightOf(ground) + clamp(v.height * UNIT * 0.4, 4, 15)); };
     this.plots.set(id, v);
     this.island ??= makeIsland();
@@ -232,12 +234,15 @@ export class WorldView {
     this.studio = this.fence.visible = false;
     this.spin = !reduced();
     this.goalPitch = 0.34;
-    void v.sync(info);
+    // Version 0 is an empty stage, waiting for its first build
+    if (version) void v.sync(info);
     // Rise straight up the first time; from one entry to the next the camera stays where it is
     if (this.lift < 60) this.launch(cx * CHUNK + CHUNK / 2, cy * CHUNK + CHUNK / 2, this.fit() * 1.18, heightOf(ground) + 9);
   }
   private stage: { id: string; view: PlotView } | null = null;
   private island: THREE.Group | null = null;
+  /** Leave room for a panel on the right */
+  aside = false;
   private clearStage() {
     if (!this.stage) return;
     this.stage.view.dispose();
@@ -700,7 +705,7 @@ export class WorldView {
     // In the studio, centre the creation in the space beside the panel (or above it on a phone)
     else if (this.studio) this.camera.setViewOffset(this.w, this.h, this.w > 860 ? -183 : 0, this.w > 860 ? 24 : this.h * 0.2, this.w, this.h);
     // On a visit the title card sits below, so lift the picture a little
-    else if (this.site) this.camera.setViewOffset(this.w, this.h, 0, this.h * 0.13, this.w, this.h);
+    else if (this.site) this.camera.setViewOffset(this.w, this.h, this.aside && this.w > 860 ? this.w * 0.2 : 0, this.h * 0.13, this.w, this.h);
     else this.camera.clearViewOffset();
     this.camera.updateMatrixWorld();
     this.sky.update(target, this.dist, now / 1000, this.quality);

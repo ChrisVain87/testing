@@ -51,6 +51,9 @@ Drag to move around, right-drag or shift-drag to turn, scroll or pinch to zoom, 
 | `backend/src/contest` | The contest clock, entries, judging and prizes |
 | `backend/src/llm`, `simulation`, `world`, `realtime` | Creature plans, the 10 Hz simulation with A*, seeded terrain, sockets per map chunk |
 | `frontend/src/world` | Three.js: rolling land, water, sky, materials projected from three sides, the file importer |
+| `frontend/src/world/post.ts` | From raw light to picture: contact shadow, haze, sun shafts, glow, grading. Steps down by itself on slow devices |
+| `frontend/src/world/meadow.ts`, `leaves.ts` | Grass, fireflies and loose leaves; distant plants use simpler shapes |
+| `backend/src/build/species.ts`, `frontend/src/world/figures.ts` | The twelve species in 3D, and their portraits |
 
 Settings such as the cooldown (`PROMPT_COOLDOWN_MINUTES`) and the number of wild creatures (`WILD_CREATURES`) are in `backend/.env`.
 

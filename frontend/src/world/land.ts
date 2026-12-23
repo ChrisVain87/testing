@@ -58,7 +58,8 @@ export function meshChunk(store: ChunkStore, c: Chunk) {
     const height = tileHeight(store, ox + x, oy + y) ?? 1;
     if (height < 0) col.set(0xe3cf9a).lerp(mix.set(0x3f7f8c), Math.min(0.8, -height * 0.2));
     else {
-      col.set(store.colorOf(tile.chunk, tile.i));
+      // Sea bed raised to meet a building site is a beach
+      if (TERRAIN[ChunkStore.typeOf(tile.chunk, tile.i)].id === 'water') col.set(0xf0dcae); else col.set(store.colorOf(tile.chunk, tile.i));
       const owner = tile.chunk.overrides.get(tile.i)?.o;
       const who = owner && store.owners.get(owner);
       if (who) {

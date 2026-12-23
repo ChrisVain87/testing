@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { NOISE, SKY, air } from './air';
 
 const PX = 256;
 const PATTERNS = ['none', 'brick', 'stone', 'wood', 'shingle', 'tile', 'grass', 'sand', 'leaf', 'fabric', 'bark', 'rock'] as const;
@@ -68,7 +69,8 @@ export const world = { uNight: { value: 0 }, uTime: { value: 0 }, uTiles: { valu
 
 const SKIN = `
   precision highp sampler2DArray;
-  uniform sampler2DArray uTiles; uniform float uNight, uReveal, uLayer, uRepeat, uGlow;
+  uniform sampler2DArray uTiles; uniform float uNight, uReveal, uLayer, uRepeat, uGlow, uSoft, uWet, uTime;
+  varying float vLeaf;
   varying vec3 vP; varying vec3 vN;
   vec2 skin(vec3 p, vec3 n) {
     vec3 w = pow(abs(n), vec3(5.)); w /= w.x + w.y + w.z; p /= uRepeat;
@@ -77,7 +79,7 @@ const SKIN = `
 const VARY = `#include <common>
   varying vec3 vP; varying vec3 vN;`;
 
-export interface Look { color: THREE.Color; rough: number; metal: number; pattern: string; alpha: number; glow: number }
+export interface Look { color: THREE.Color; rough: number; metal: number; pattern: string; alpha: number; glow: number; soft?: number }
 
 /** A physically based surface with its pattern projected from three sides, so no model needs texture coordinates. */
 export function surface(look: Look, reveal = { value: 1e6 }): THREE.MeshStandardMaterial {
@@ -86,16 +88,33 @@ export function surface(look: Look, reveal = { value: 1e6 }): THREE.MeshStandard
   const clear = look.alpha < 1;
   const m = new THREE.MeshStandardMaterial({ color: look.color, roughness: look.rough, metalness: look.metal, transparent: clear, opacity: look.alpha, side: clear ? THREE.FrontSide : THREE.DoubleSide, envMapIntensity: 1 });
   if (clear) m.depthWrite = false;
-  const own = { uReveal: reveal, uLayer: { value: layer }, uRepeat: { value: REPEAT[layer] }, uGlow: { value: look.glow } };
+  const own = { uReveal: reveal, uLayer: { value: layer }, uRepeat: { value: REPEAT[layer] }, uGlow: { value: look.glow }, uSoft: { value: look.soft ?? 0 }, uWet: { value: look.pattern === 'water' ? 1 : 0 } };
+  const lawn = look.pattern === 'grass', leaf = lawn || look.pattern === 'leaf';
   m.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, world, own);
-    s.vertexShader = s.vertexShader.replace('#include <common>', VARY).replace('#include <begin_vertex>', '#include <begin_vertex>\nvP = position; vN = normal;');
+    s.vertexShader = s.vertexShader.replace('#include <common>', `${VARY}\nattribute float leaf; varying float vLeaf; uniform float uTime;`).replace('#include <begin_vertex>', `#include <begin_vertex>
+      vP = position; vN = normal; vLeaf = leaf;
+      ${leaf ? `vec3 root = modelMatrix[3].xyz;
+      #ifdef USE_INSTANCING
+        root += instanceMatrix[3].xyz;
+      #endif
+      float gust = sin(root.x * .16 + root.z * .1 - uTime * 1.5) * .5 + .5;
+      transformed.xz += vec2(.9, .45) * (gust * .012 + sin(uTime * 1.7 + root.x) * .005) * max(position.y, 0.);
+      transformed += step(0., leaf) * vec3(sin(uTime * 4.3 + leaf * 90.), sin(uTime * 5.1 + leaf * 50.), cos(uTime * 3.7 + leaf * 70.)) * (.012 + gust * .03);` : ''}`);
     s.fragmentShader = s.fragmentShader
-      .replace('#include <common>', `#include <common>${SKIN}`)
+      .replace('#include <common>', `#include <common>${SKIN}\n${NOISE}`)
       .replace('#include <map_fragment>', `
         if (vP.y > uReveal) discard;
+        ${leaf && !lawn ? '// Leaves right in front of the camera step aside\n if (fract(52.98 * fract(dot(gl_FragCoord.xy, vec2(.0671, .00584)))) > smoothstep(5., 13., length(vViewPosition)) + .02) discard;' : ''}
         vec2 cover = uLayer > .5 ? skin(vP, normalize(vN)) : vec2(.784, .5);
-        diffuseColor.rgb *= cover.r * 1.275;`)
+        diffuseColor.rgb *= cover.r * 1.275;
+        ${lawn ? 'diffuseColor.rgb = mix(vec3(dot(diffuseColor.rgb, vec3(.3, .59, .11))), diffuseColor.rgb, .86) * (vLeaf < 0. ? vec3(.7, .72, .62) : vec3(.82, .84, .6) + fract(vLeaf * 13.7) * .4) * (.84 + .32 * vn(vP.xz * .3));'
+          : leaf ? 'float lf = fract(vLeaf * 13.7); bool gr = diffuseColor.g > diffuseColor.r; diffuseColor.rgb *= vLeaf < -.5 ? (gr ? vec3(.6, .66, .62) : vec3(.78, .7, .76)) : vLeaf == 0. ? vec3(.92, .95, .84) : gr ? mix(vec3(.84, .9, .8), vec3(1.26, 1.2, .92), lf) : mix(vec3(.88, .82, .87), vec3(1.2, 1.24, 1.22), lf);' : ''}`)
+      .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+        #if NUM_DIR_LIGHTS > 0
+          ${leaf ? 'reflectedLight.directDiffuse += diffuseColor.rgb * vec3(1.1, 1.15, .5) * directionalLights[0].color * pow(saturate(dot(geometryViewDir, -directionalLights[0].direction)), 3.) * .3;' : ''}
+          reflectedLight.directDiffuse += uSoft * (diffuseColor.rgb * .7 + .1) * pow(1. - saturate(dot(geometryNormal, geometryViewDir)), 3.) * (directionalLights[0].color * .3 + .12);
+        #endif`)
       .replace('#include <normal_fragment_maps>', `
         if (uLayer > .5) {
           vec3 dx = dFdx(-vViewPosition), dy = dFdy(-vViewPosition);
@@ -103,12 +122,13 @@ export function surface(look: Look, reveal = { value: 1e6 }): THREE.MeshStandard
           float det = dot(dx, r1), h = cover.g * uRepeat * .028;
           vec3 g = sign(det) * (dFdx(h) * r1 + dFdy(h) * r2);
           normal = normalize(abs(det) * normal - g * smoothstep(90., 25., length(vViewPosition)));
-        }`)
+        }
+        if (uWet > .5) { vec2 q = vP.xz * .55; float a = vn(q + uTime * .4), b = vn(q * 2.3 - uTime * .6); diffuseColor.rgb *= .8; normal = normalize(normal + mat3(viewMatrix) * vec3(a - .5 + (b - .5) * .5, 0., b - .5) * .16); }`)
       .replace('#include <emissivemap_fragment>', `
-        totalEmissiveRadiance += diffuseColor.rgb * uGlow * mix(.5, 2.1, uNight);
+        totalEmissiveRadiance += diffuseColor.rgb * uGlow * mix(.5, 3.4, uNight);
         totalEmissiveRadiance += vec3(1., .72, .3) * smoothstep(.55, 0., uReveal - vP.y) * 1.6;`);
   };
-  m.customProgramCacheKey = () => 'surface';
+  m.customProgramCacheKey = () => (lawn ? 'lawn' : leaf ? 'leaf' : 'surface');
   return m;
 }
 /** Shadows follow a part that is still being printed. */
@@ -121,61 +141,79 @@ export function revealDepth(reveal: { value: number }) {
   };
   return m;
 }
+/** Water made before it had a pattern of its own */
+const isWater = (m: THREE.MeshStandardMaterial) => m.color.getHex() === 0x2f9fc0 && m.roughness < 0.1;
 /** Read a surface back from a glTF material our own server wrote. */
 export function lookOf(m: THREE.MeshStandardMaterial): Look {
-  return { color: m.color.clone(), rough: m.roughness, metal: m.metalness, pattern: String(m.userData.pattern ?? 'none'), alpha: m.transparent ? m.opacity : 1, glow: Number(m.userData.glow ?? 0) };
+  return { color: m.color.clone(), rough: m.roughness, metal: m.metalness, pattern: isWater(m) ? 'water' : String(m.userData.pattern ?? 'none'), alpha: m.transparent ? m.opacity : 1, glow: Number(m.userData.glow ?? 0) };
 }
 
-/** Rolling ground: colour per corner, fine grain up close, bare rock where it gets steep. */
+/** Rolling ground: colour per corner, broken up at every scale, bare rock where it gets steep, light dancing on the sea bed. */
 export function landMaterial(): THREE.MeshStandardMaterial {
   world.uTiles.value ??= paint();
   const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0 });
   m.onBeforeCompile = (s) => {
-    Object.assign(s.uniforms, world);
+    Object.assign(s.uniforms, world, { uSunDir: air.uSunDir });
     s.vertexShader = s.vertexShader.replace('#include <common>', VARY).replace('#include <begin_vertex>', '#include <begin_vertex>\nvP = (modelMatrix * vec4(position, 1.)).xyz; vN = normal;');
     s.fragmentShader = s.fragmentShader
-      .replace('#include <common>', '#include <common>\nprecision highp sampler2DArray; uniform sampler2DArray uTiles; varying vec3 vP; varying vec3 vN;')
+      .replace('#include <common>', `#include <common>\nprecision highp sampler2DArray; uniform sampler2DArray uTiles; uniform float uTime, uNight; uniform vec3 uSunDir; varying vec3 vP; varying vec3 vN; float gLift; float gWet; ${NOISE}`)
       .replace('#include <color_fragment>', `#include <color_fragment>
         vec2 at = mod(vP.xz, 6144.);
-        float near = smoothstep(75., 12., length(vViewPosition));
-        float grain = texture(uTiles, vec3(at / 3.5, 6.)).r * 1.275;
-        float broad = texture(uTiles, vec3(at / 31., 7.)).r * 1.275 * texture(uTiles, vec3(at / 77. + .3, 11.)).r * 1.275;
-        diffuseColor.rgb *= mix(1., grain, .55 * near) * mix(1., broad, .38);
-        diffuseColor.rgb = mix(vec3(dot(diffuseColor.rgb, vec3(.3, .59, .11))), diffuseColor.rgb, .84) * vec3(.80, .74, .74);
-        float steep = smoothstep(.80, .60, normalize(vN).y);
-        vec3 rock = vec3(.29, .26, .27) * texture(uTiles, vec3(vP.xy / 6., 11.)).r * 1.4;
-        diffuseColor.rgb = mix(diffuseColor.rgb, rock, steep * .85);`);
+        float far = length(vViewPosition), near = smoothstep(80., 12., far);
+        vec3 base = diffuseColor.rgb;
+        // What kind of ground is it? Read it from the colour, so invented biomes get a fitting surface too
+        float green = smoothstep(.0, .12, base.g - max(base.r, base.b)), pale = smoothstep(.62, .85, min(base.r, base.b)), sandy = smoothstep(.12, .3, base.r - base.b) * (1. - green);
+        vec4 lush = texture(uTiles, vec3(at / 2.6, 6.)), grit = texture(uTiles, vec3(at / 2.1, 7.));
+        float broad = vn(at * .07) * .6 + vn(at * .19 + 9.) * .4, patchy = vn(at * .55) * .55 + vn(at * 1.7) * .45;
+        float ripple = sin(at.x * 1.5 + at.y * 3.1 + vn(at * .35) * 7.) * .5 + .5;
+        float grain = mix(grit.r, lush.r, green) * 1.275;
+        base *= mix(1., grain, .7 * near) * mix(.78, 1.2, broad) * mix(.9, 1.1, patchy);
+        base = mix(base, base * vec3(1.14, 1.04, .62), green * smoothstep(.45, .8, vn(at * .11 + 40.)) * .5);
+        base *= 1. - sandy * near * .1 * (1. - ripple);
+        base = mix(vec3(dot(base, vec3(.3, .59, .11))), base, .92) * vec3(.78, .74, .70);
+        gLift = mix(grit.g * .5 + ripple * .9 * sandy, lush.g, green);
+        float steep = smoothstep(.84, .62, normalize(vN).y + (patchy - .5) * .16);
+        // Layers of stone, worn and cracked, bent a little by noise
+        vec3 q3 = vP * .55; float wear = fbm(q3.xz + q3.y * .7) * .6 + fbm(vec2(q3.x + q3.z, q3.y * 2.2)) * .4;
+        float bed = vP.y * 1.5 + wear * 3.2, seam = .5 + .5 * sin(bed * 6.283), slab = vn(vec2(floor(bed + .5) * 7.3, (vP.x + vP.z) * .22));
+        vec3 rock = mix(vec3(.25, .225, .22), vec3(.47, .425, .39), wear * .75 + slab * .35) * mix(.86, 1.04, seam);
+        base = mix(base, rock, steep * .92); gLift = mix(gLift, wear * 4. + seam * .7, steep);
+        // Damp along the shore, and sunlight focused by the waves below it
+        gWet = smoothstep(.34, .02, vP.y) * (1. - steep); base *= mix(1., .62, gWet);
+        if (vP.y < 0.) { vec2 q = at * .85; float t = uTime * .55; float a = abs(vn(q + vec2(t, t * .6)) - .5), b = abs(vn(q * 1.35 - vec2(t * .7, t) + 5.) - .5); base *= 1. + pow(1. - min(a + b, 1.), 9.) * 2.6 * (1. - uNight) * smoothstep(-3.6, -.2, vP.y); }
+        diffuseColor.rgb = base;`)
+      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = mix(1., .42, gWet);')
+      .replace('#include <normal_fragment_maps>', `
+        vec3 dx = dFdx(-vViewPosition), dy = dFdy(-vViewPosition), r1 = cross(dy, normal), r2 = cross(normal, dx);
+        float det = dot(dx, r1), lift = gLift * .085;
+        normal = normalize(abs(det) * normal - sign(det) * (dFdx(lift) * r1 + dFdy(lift) * r2) * smoothstep(60., 18., length(vViewPosition)));`);
   };
   return m;
 }
 
-export const water = {
-  uTime: world.uTime, uNight: world.uNight, uSun: { value: new THREE.Color(1, 1, 1) }, uSunDir: { value: new THREE.Vector3(0, 1, 0) },
-  uFog: { value: new THREE.Color() }, uNear: { value: 100 }, uFar: { value: 200 },
-};
 export const waterMaterial = () => new THREE.ShaderMaterial({
-  transparent: true, uniforms: water,
+  transparent: true, uniforms: air,
   vertexShader: `attribute float depth; varying float vDepth; varying vec3 vPos;
     void main() { vDepth = depth; vec4 w = modelMatrix * vec4(position, 1.); vPos = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
-  fragmentShader: `varying float vDepth; varying vec3 vPos; uniform float uTime, uNight, uNear, uFar; uniform vec3 uSun, uFog, uSunDir;
-    float h(vec2 p) { p = fract(p * vec2(.1031, .1030)); p += dot(p, p.yx + 33.33); return fract((p.x + p.y) * p.x * 17.); }
-    float n(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f); return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y); }
+  fragmentShader: `varying float vDepth; varying vec3 vPos; ${NOISE} ${SKY} uniform sampler2D uSky; uniform float uTime, uNight; uniform vec3 uSun;
+    float swell(vec2 p) { return vn(p * .32 + uTime * vec2(.2, .12)) * 1.1 + vn(p * .8 - uTime * vec2(.22, .3)) * .5 + vn(p * 2.1 + uTime * vec2(-.4, .5)) * .2 + vn(p * 5. + uTime * vec2(.7, -.6)) * .07; }
     void main() {
-      vec2 p = mod(vPos.xz, 4096.);
-      float a = n(p * .55 + uTime * vec2(.22, .13)), b = n(p * 1.3 - uTime * vec2(.2, .28)), c = n(p * 3.1 + uTime * vec2(-.3, .4));
-      vec3 deep = vec3(.012, .15, .32), shallow = vec3(.08, .52, .58);
-      float d = clamp(vDepth / 3.6, 0., 1.);
-      vec3 col = mix(shallow, deep, smoothstep(0., 1., d + (a - .5) * .14));
-      vec3 nrm = normalize(vec3((a - .5) * .4 + (b - .5) * .3 + (c - .5) * .16, 1., (b - .5) * .45 + (c - .5) * .16));
-      vec3 eye = normalize(cameraPosition - vPos);
-      col = mix(col, uFog * 1.02, (.04 + .96 * pow(1. - max(dot(nrm, eye), 0.), 4.)) * .75);
-      col += pow(max(dot(reflect(-uSunDir, nrm), eye), 0.), 140.) * 1.3 * (1. - uNight * .6);
-      float edge = vDepth + (b - .5) * .16;
-      float foam = smoothstep(.13, .05, edge) + smoothstep(.05, .0, abs(edge - .34 - .12 * sin(uTime * .8 + a * 6.))) * smoothstep(.8, .15, edge) * .6;
-      col = mix(col, vec3(.96, 1., 1.), clamp(foam, 0., 1.) * .8);
-      col *= uSun;
-      col = mix(col, uFog, smoothstep(uNear, uFar, distance(cameraPosition, vPos)));
-      gl_FragColor = vec4(col, mix(.62, .97, smoothstep(0., .5, d)) + foam * .3);
-      #include <colorspace_fragment>
+      vec2 p = mod(vPos.xz, 4096.); vec3 look = cameraPosition - vPos; float far = length(look); vec3 eye = look / far;
+      float e = .06 + far * .0016, o = swell(p), calm = 1. / (1. + far * .012);
+      vec3 n = normalize(vec3((o - swell(p + vec2(e, 0.))) / e * .34 * calm, 1., (o - swell(p + vec2(0., e))) / e * .34 * calm));
+      float d = max(vDepth, 0.);
+      vec3 lit = uSun * mix(1., .22, uNight) + vec3(.02, .04, .09) * uNight;
+      vec3 body = mix(vec3(.05, .46, .47), vec3(.004, .085, .19), 1. - exp(-d * .75)) * lit * .82;
+      body += vec3(.03, .22, .17) * smoothstep(.75, 1.35, o) * lit * .5; // light through the crests
+      vec3 r = reflect(-eye, n); r.y = abs(r.y);
+      vec3 sky = mix(texture2D(uSky, skyAt(r)).rgb, clearSky(r), smoothstep(.25, .0, r.y) * .5);
+      float f = .025 + .975 * pow(1. - max(dot(n, eye), 0.), 5.);
+      vec3 c = mix(body, sky, min(f * 1.15, .92));
+      float g = max(dot(r, uSunDir), 0.); c += uSun * (pow(g, 420.) * 9. + pow(g, 60.) * .35) * mix(1., .35, uNight);
+      float lace = vn(p * 2.4 + uTime * .25) * .6 + vn(p * 6. - uTime * .3) * .4;
+      float wave = .5 + .5 * sin(d * 7.5 - uTime * 1.1 + vn(p * .5) * 5.);
+      float foam = smoothstep(.2, .02, d - (lace - .5) * .16) + smoothstep(.75, 1., wave) * smoothstep(.95, .15, d) * smoothstep(.38, .62, lace) * .8;
+      foam = clamp(foam, 0., 1.); c = mix(c, vec3(.93, .98, 1.) * lit, foam * .85);
+      gl_FragColor = vec4(c, clamp(mix(.34, .985, 1. - exp(-d * 1.5)) + f * .5 + foam * .5, 0., 1.) * smoothstep(-.02, .05, vDepth + .03));
     }`,
 });

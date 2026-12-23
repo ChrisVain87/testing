@@ -1,12 +1,26 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { drawCreature } from '../creatures/art';
+import { loadFigures, portrait } from '../world/figures';
 
 export function Portrait({ preset, variant, size, blink = false }: { preset: string; variant: number; size: number; blink?: boolean }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const [closed, setClosed] = useState(false);
   useEffect(() => {
-    if (ref.current) drawCreature(ref.current, preset, variant, closed);
-  }, [preset, variant, closed]);
+    const c = ref.current;
+    if (!c) return;
+    // The flat drawing stands in until the 3D shapes have arrived
+    if (!portrait(c, preset, variant, closed)) {
+      let on = true;
+      drawCreature(c, preset, variant, closed);
+      loadFigures().then(() => on && portrait(c, preset, variant, closed), () => {});
+      return () => { on = false; };
+    }
+    if (size < 150 || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    let raf = 0;
+    const turn = (t: number) => { portrait(c, preset, variant, closed, 0.15 + Math.sin(t / 1500) * 0.75); raf = requestAnimationFrame(turn); };
+    raf = requestAnimationFrame(turn);
+    return () => cancelAnimationFrame(raf);
+  }, [preset, variant, closed, size]);
   useEffect(() => {
     if (!blink) return;
     const t = setInterval(() => { setClosed(true); setTimeout(() => setClosed(false), 130); }, 3100);

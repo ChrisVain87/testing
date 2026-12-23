@@ -7,6 +7,7 @@ import { raw } from 'express';
 import { gzipSync } from 'zlib';
 import { BuildService, MAX_FILE } from './build.service';
 import { LANDSCAPE, SHELF } from './models';
+import { SPECIES } from './species';
 
 interface Authed { user: { id: string } }
 
@@ -113,6 +114,7 @@ export class BuildController {
 }
 
 const SCENERY = gzipSync(LANDSCAPE);
+const FOLK = gzipSync(SPECIES);
 /** Stored gzipped, so pass it on as it is. */
 export const sendGlb = (res: Response, zipped: Buffer, cache: string) =>
   void res.set({ 'Content-Type': 'model/gltf-binary', 'Content-Encoding': 'gzip', 'Cache-Control': cache }).send(zipped);
@@ -134,6 +136,10 @@ export class PlotsController {
   /** Trees, rocks and small buildings for the landscape, one node each. */
   @Get('landscape.glb')
   landscape(@Res() res: Response) { sendGlb(res, SCENERY, 'public, max-age=300'); }
+
+  /** The twelve species: a body and a pair of eyes each. */
+  @Get('species.glb')
+  species(@Res() res: Response) { sendGlb(res, FOLK, 'public, max-age=300'); }
 
   @Get('s/:slug')
   bySlug(@Param('slug') slug: string) { return this.builds.bySlug(slug); }

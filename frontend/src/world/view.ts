@@ -1,18 +1,21 @@
 import * as THREE from 'three';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
-import { drawCreature } from '../creatures/art';
 import { socket } from '../net/socket';
 import type { CreatureView, PlotInfo } from '../types';
 import { ChunkStore, type Chunk } from './chunks';
 import { FLORA, INSET, SURFACE, UNIT, groundAt, heightOf, inPlot, meshChunk } from './land';
+import { Figure, loadFigures } from './figures';
+import { leafy, thin } from './leaves';
+import { grassMaterial, motes, sow, tend } from './meadow';
+import { Post } from './post';
 import { landMaterial, lookOf, surface, waterMaterial } from './materials';
 import { PlotView, loader, type PartView } from './plots';
 import { Sky } from './sky';
 import { CHUNK, SEA, TERRAIN, chunkOf, css, mod } from './terrain';
 
 interface Actor {
-  view: CreatureView; x: number; y: number; h: number; seen: number; hop: number; speed: number; facing: number; blinkAt: number;
-  mesh: THREE.Mesh; shadow: THREE.Mesh; hidden: boolean; checkAt: number; label: HTMLDivElement; bubble: HTMLDivElement | null; bubbleUntil: number;
+  view: CreatureView; x: number; y: number; h: number; seen: number; hop: number; speed: number; heading: number; rest: number; blinkAt: number;
+  mesh: THREE.Group; figure: Figure | null; shadow: THREE.Mesh; hidden: boolean; checkAt: number; label: HTMLDivElement; bubble: HTMLDivElement | null; bubbleUntil: number;
 }
 function makeIsland(): THREE.Group {
   const g = new THREE.Group();
@@ -33,7 +36,10 @@ function makeIsland(): THREE.Group {
 }
 export interface TileInfo { x: number; y: number; name: string; color: number; invented: boolean; owner?: string; structure?: { type: string; name: string | null } }
 export type Tool = 'translate' | 'rotate' | 'scale';
-type Piece = { geometry: THREE.BufferGeometry; material: THREE.MeshStandardMaterial; team: boolean };
+type Piece = { geometry: THREE.BufferGeometry; plain: THREE.BufferGeometry; material: THREE.MeshStandardMaterial; team: boolean };
+type Growth = { model: string; m: THREE.Matrix4; c: THREE.Color; team?: THREE.Color };
+/** Plants closer than this get all their leaves */
+const LUSH = 46;
 const TEAM = new THREE.Color(0xff00ff);
 
 const hash = (x: number, y: number, k: number) => {
@@ -77,17 +83,17 @@ export class WorldView {
   private readonly labels = document.createElement('div');
   private readonly landMat = landMaterial();
   private readonly seaMat = waterMaterial();
-  private readonly lands = new Map<string, { land?: THREE.Mesh; sea?: THREE.Mesh; of: Chunk }>();
+  private readonly grassMat = grassMaterial();
+  private readonly motes = motes();
+  private readonly post: Post;
+  private readonly lands = new Map<string, { land?: THREE.Mesh; sea?: THREE.Mesh; grass?: THREE.Mesh | null; of: Chunk }>();
   private readonly dirty = new Set<string>();
   private kit: Map<string, Piece[]> | null = null;
-  private readonly teams = new Map<string, THREE.Material>();
   private readonly flora = new Map<string, THREE.InstancedMesh[]>();
-  private readonly buildings = new THREE.Group();
-  private readonly plants = new Map<string, { model: string; m: THREE.Matrix4; c: THREE.Color }[]>();
+  private readonly plants = new Map<string, Growth[]>();
   private floraDirty = true; private floraAt = '';
   readonly plots = new Map<string, PlotView>();
   private readonly plotTags = new Map<string, HTMLDivElement>();
-  private readonly skins = new Map<string, THREE.MeshBasicMaterial>();
   private readonly card = new THREE.PlaneGeometry(1, 1);
   private readonly blob: THREE.MeshBasicMaterial;
   private readonly gizmo: TransformControls;
@@ -106,15 +112,14 @@ export class WorldView {
   private quality = 1; private pace = 16; private judged = performance.now() + 5000;
 
   constructor(private readonly host: HTMLElement) {
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    this.renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
-    this.renderer.toneMapping = THREE.NeutralToneMapping;
-    this.renderer.toneMappingExposure = 1.02;
+    this.post = new Post(this.renderer);
     this.labels.className = 'world-labels';
     host.append(this.renderer.domElement, this.labels);
     this.sky = new Sky(this.scene, this.renderer);
-    this.scene.add(this.buildings);
+    this.scene.add(this.motes);
 
     const soft = document.createElement('canvas');
     soft.width = soft.height = 64;
@@ -147,6 +152,8 @@ export class WorldView {
     this.store.onPlot = (ch) => { if (ch.plot) void this.plots.get(ch.plot.id)?.sync(ch.plot); };
 
     this.loadKitSoon();
+    const folk = () => { loadFigures().catch(() => setTimeout(folk, 2500)); };
+    folk();
     new ResizeObserver(() => this.resize()).observe(host);
     this.resize();
     this.listen();
@@ -157,17 +164,22 @@ export class WorldView {
   }
 
   private loadKitSoon() {
-    loader.loadAsync('/api/plots/landscape.glb').then((g) => {
+    loader.loadAsync('/api/plots/landscape.glb').then(async (g) => {
       const kit = new Map<string, Piece[]>();
       for (const node of g.scene.children) {
         const list: Piece[] = [];
         node.traverse((o) => {
           if (!(o instanceof THREE.Mesh)) return;
           const look = lookOf(o.material as THREE.MeshStandardMaterial);
-          list.push({ geometry: o.geometry, material: surface(look), team: look.color.equals(TEAM) });
+          const name = String(node.userData.name ?? node.name), needles = name === 'pine' || name === 'firsnow';
+          const team = look.color.equals(TEAM);
+          const crown = look.pattern === 'leaf' || (name === 'firsnow' && look.color.r > 0.5);
+          if (crown) look.pattern = 'leaf';
+          list.push({ geometry: crown ? leafy(o.geometry, name === 'bush' ? 0.2 : 0.33, 620, needles) : o.geometry, plain: o.geometry, material: surface(team ? { ...look, pattern: 'shingle', color: new THREE.Color(0xffffff), rough: 0.75 } : look), team });
         });
         kit.set(String(node.userData.name ?? node.name), list);
       }
+      await Promise.all([...kit.values()].flat().map(async (p) => { p.plain = await thin(p.plain, 0.22, 0.05); }));
       this.kit = kit;
       for (const ch of this.store.chunks.values()) this.touch(ch);
     }, () => setTimeout(() => this.loadKitSoon(), 2500));
@@ -183,6 +195,7 @@ export class WorldView {
     this.store.destroy();
     for (const p of this.plots.values()) p.dispose();
     this.sky.dispose();
+    this.post.dispose();
     this.renderer.dispose();
     this.renderer.forceContextLoss();
     this.host.replaceChildren();
@@ -428,33 +441,18 @@ export class WorldView {
       if (Math.hypot(v.x - a.x, v.y - a.y) > 12) { a.x = v.x; a.y = v.y; }
     }
   };
-  private skin(v: CreatureView, closed: boolean) {
-    const key = `${v.preset}-${v.colorVariant}-${+closed}`;
-    let m = this.skins.get(key);
-    if (!m) {
-      const canvas = document.createElement('canvas');
-      canvas.width = canvas.height = 256;
-      drawCreature(canvas, v.preset, v.colorVariant, closed);
-      const map = new THREE.CanvasTexture(canvas);
-      map.colorSpace = THREE.SRGBColorSpace;
-      map.anisotropy = 4;
-      m = new THREE.MeshBasicMaterial({ map, alphaTest: 0.5, side: THREE.DoubleSide });
-      this.skins.set(key, m);
-    }
-    return m;
-  }
   private spawn(v: CreatureView) {
     const label = document.createElement('div');
     label.className = 'tag';
     this.labels.append(label);
-    const mesh = new THREE.Mesh(this.card, this.skin(v, false));
+    const mesh = new THREE.Group();
     const shadow = new THREE.Mesh(this.card, this.blob);
     shadow.rotation.x = -Math.PI / 2;
     shadow.renderOrder = 1;
     this.scene.add(mesh, shadow);
     const a: Actor = {
-      view: v, x: v.x, y: v.y, h: this.floor(v.x, v.y), seen: performance.now(), hop: Math.random() * 6, speed: 0, facing: 1, blinkAt: 1 + Math.random() * 4,
-      mesh, shadow, hidden: false, checkAt: 0, label, bubble: null, bubbleUntil: 0,
+      view: v, x: v.x, y: v.y, h: this.floor(v.x, v.y), seen: performance.now(), hop: Math.random() * 6, speed: 0, heading: Math.random() * 6, rest: 0, blinkAt: 1 + Math.random() * 4,
+      mesh, figure: null, shadow, hidden: false, checkAt: 0, label, bubble: null, bubbleUntil: 0,
     };
     this.actors.set(v.id, a);
     this.dress(a);
@@ -519,9 +517,12 @@ export class WorldView {
       if (!had) this.scene.add(m);
       return m;
     };
-    this.lands.set(key, { land: place(g.land, this.landMat, old?.land), sea: place(g.sea, this.seaMat, old?.sea), of: c });
+    old?.grass?.geometry.dispose();
+    old?.grass?.removeFromParent();
+    const grass = sow(c, g.land, this.grassMat);
+    if (grass) this.scene.add(grass);
+    this.lands.set(key, { land: place(g.land, this.landMat, old?.land), sea: place(g.sea, this.seaMat, old?.sea), grass, of: c });
     this.plant(key, c);
-    this.build(key, c);
     if (c.plot && !this.plots.has(c.plot.id)) {
       const v = new PlotView(c.plot);
       v.onChange = () => { if (this.site?.id === v.info.id && this.chosen) this.choose(v.parts.has(this.chosen) ? this.chosen : null); };
@@ -536,7 +537,7 @@ export class WorldView {
   }
 
   private plant(key: string, c: Chunk) {
-    const out: { model: string; m: THREE.Matrix4; c: THREE.Color }[] = [];
+    const out: Growth[] = [];
     const built = new Set(c.structures.flatMap((s) => [-2, -1, 0, 1, 2].flatMap((dy) => [-2, -1, 0, 1, 2].map((dx) => `${s.x + dx},${s.y + dy}`))));
     const spin = new THREE.Quaternion();
     const axis = new THREE.Vector3(0, 1, 0);
@@ -564,72 +565,56 @@ export class WorldView {
         break;
       }
     }
+    for (const b of c.structures) {
+      const [x, y] = [b.x + 0.5, b.y + 0.5];
+      const m = new THREE.Matrix4().makeRotationY((hash(b.x, b.y, 9) - 0.5) * 1.2).setPosition(x, Math.max(SURFACE, groundAt(this.store, x, y) ?? 1) - 0.08, y);
+      out.push({ model: this.kit!.has(b.type) ? b.type : 'statue', m, c: new THREE.Color(1, 1, 1), team: new THREE.Color(this.store.owners.get(b.ownerId)?.color ?? 0xff6b5e) });
+    }
     this.plants.set(key, out);
     this.floraDirty = true;
-  }
-
-  private build(key: string, c: Chunk) {
-    for (const o of this.buildings.children.filter((o) => o.name === key)) this.buildings.remove(o);
-    for (const s of c.structures) {
-      const pieces = this.kit!.get(s.type) ?? this.kit!.get('statue')!;
-      const color = this.store.owners.get(s.ownerId)?.color ?? 0xff6b5e;
-      const g = new THREE.Group();
-      g.name = key;
-      for (const p of pieces) {
-        let m: THREE.Material = p.material;
-        if (p.team) {
-          const k = `${color}`;
-          m = this.teams.get(k) ?? surface({ ...lookOf(p.material), pattern: 'shingle', color: new THREE.Color(color), rough: 0.75, metal: 0, alpha: 1, glow: 0 });
-          this.teams.set(k, m);
-        }
-        const mesh = new THREE.Mesh(p.geometry, m);
-        mesh.castShadow = mesh.receiveShadow = true;
-        g.add(mesh);
-      }
-      const [x, y] = [s.x + 0.5, s.y + 0.5];
-      g.position.set(x, Math.max(SURFACE, groundAt(this.store, x, y) ?? 1) - 0.08, y);
-      g.rotation.y = (hash(s.x, s.y, 9) - 0.5) * 1.2;
-      this.buildings.add(g);
-    }
   }
 
   /** One draw call per kind of plant, however many there are. */
   private gatherFlora() {
     this.floraDirty = false;
-    const per = new Map<string, { m: THREE.Matrix4; c: THREE.Color }[]>();
-    for (const [key, list] of this.plants) {
-      const [cx, cy] = key.split(',').map(Number);
-      const far = Math.max(Math.abs(cx - chunkOf(this.x)), Math.abs(cy - chunkOf(this.y))) > 1;
-      for (const p of list) {
-        // Flowers are invisible from afar
-        if (far && (p.model === 'flower' || p.model === 'reeds' || p.model === 'mushroom' || p.model === 'bush' || p.model === 'rock')) continue;
-        if (!per.has(p.model)) per.set(p.model, []);
-        per.get(p.model)!.push(p);
-      }
+    this.floraX = this.x;
+    this.floraY = this.y;
+    const per = new Map<string, Growth[]>();
+    for (const list of this.plants.values()) for (const p of list) {
+      const away = Math.hypot(p.m.elements[12] - this.x, p.m.elements[14] - this.y);
+      // Small things are invisible from afar
+      if (away > 85 && (p.model === 'flower' || p.model === 'reeds' || p.model === 'mushroom' || p.model === 'bush' || p.model === 'rock')) continue;
+      const key = `${p.model}|${away < LUSH ? 'near' : 'far'}`;
+      if (!per.has(key)) per.set(key, []);
+      per.get(key)!.push(p);
     }
-    for (const [name, meshes] of this.flora) if (!per.has(name)) for (const m of meshes) m.count = 0;
-    for (const [name, list] of per) {
-      let meshes = this.flora.get(name);
+    for (const [key, meshes] of this.flora) if (!per.has(key)) for (const m of meshes) m.count = 0;
+    for (const [key, list] of per) {
+      const [name, where] = key.split('|');
+      const pieces = this.kit!.get(name)!;
+      let meshes = this.flora.get(key);
       if (!meshes || meshes[0].instanceMatrix.count < list.length) {
         for (const m of meshes ?? []) { m.removeFromParent(); m.dispose(); }
-        meshes = this.kit!.get(name)!.map((p) => {
-          const m = new THREE.InstancedMesh(p.geometry, p.material, Math.ceil(list.length * 1.4) + 32);
+        meshes = pieces.map((p) => {
+          const m = new THREE.InstancedMesh(where === 'near' ? p.geometry : p.plain, p.material, Math.ceil(list.length * 1.4) + 16);
           m.castShadow = name !== 'flower' && name !== 'reeds';
           m.receiveShadow = true;
-          m.frustumCulled = false;
           this.scene.add(m);
           return m;
         });
-        this.flora.set(name, meshes);
+        this.flora.set(key, meshes);
       }
-      for (const mesh of meshes) {
-        list.forEach((p, i) => { mesh.setMatrixAt(i, p.m); mesh.setColorAt(i, p.c); });
+      meshes.forEach((mesh, k) => {
+        const team = pieces[k].team;
+        list.forEach((p, i) => { mesh.setMatrixAt(i, p.m); mesh.setColorAt(i, team && p.team ? p.team : p.c); });
         mesh.count = list.length;
         mesh.instanceMatrix.needsUpdate = true;
-        if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-      }
+        mesh.instanceColor!.needsUpdate = true;
+        mesh.computeBoundingSphere();
+      });
     }
   }
+  private floraX = 0; private floraY = 0;
 
   private radius = 2;
   private near = (cx: number, cy: number) => Math.max(Math.abs(cx - chunkOf(this.x)), Math.abs(cy - chunkOf(this.y))) <= this.radius;
@@ -646,10 +631,9 @@ export class WorldView {
       this.floraDirty = true;
       for (const [k, l] of this.lands) {
         if (this.near(l.of.cx, l.of.cy)) continue;
-        for (const m of [l.land, l.sea]) { m?.geometry.dispose(); m?.removeFromParent(); }
+        for (const m of [l.land, l.sea, l.grass]) { m?.geometry.dispose(); m?.removeFromParent(); }
         this.lands.delete(k);
         this.plants.delete(k);
-        for (const o of this.buildings.children.filter((o) => o.name === k)) this.buildings.remove(o);
         const id = l.of.plot?.id;
         if (id) { this.plots.get(id)?.dispose(); this.plots.delete(id); this.plotTags.get(id)?.remove(); this.plotTags.delete(id); }
       }
@@ -661,6 +645,7 @@ export class WorldView {
       const order = [...this.dirty].map((k) => { const [a, b] = k.split(',').map(Number); return { k, d: Math.hypot(a - cx, b - cy) }; }).sort((a, b) => a.d - b.d);
       for (const { k } of order) { this.rebuild(k); if (performance.now() - start > Math.max(9, Math.min(60, ms * 0.3))) break; }
     }
+    if (Math.hypot(this.x - this.floraX, this.y - this.floraY) > 14) this.floraDirty = true;
     // While land is still coming in, plants follow in batches
     if (this.floraDirty && this.kit && (!this.dirty.size || performance.now() > this.floraNext)) { this.floraNext = performance.now() + 900; this.gatherFlora(); }
     if (performance.now() - this.asked > 8000) { this.asked = performance.now(); socket.volatile.emit('view', box); }
@@ -671,8 +656,11 @@ export class WorldView {
   private resize() {
     this.w = Math.max(1, this.host.clientWidth);
     this.h = Math.max(1, this.host.clientHeight);
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2) * this.quality);
+    const ratio = Math.min(devicePixelRatio || 1, 2) * Math.max(this.quality, 0.25);
+    this.renderer.setPixelRatio(ratio);
     this.renderer.setSize(this.w, this.h);
+    const size = this.renderer.getDrawingBufferSize(new THREE.Vector2());
+    this.post.resize(size.x, size.y, this.quality > 0.5, ratio > 1.4 ? 2 : 4);
     this.camera.aspect = this.w / this.h;
     this.camera.updateProjectionMatrix();
   }
@@ -715,10 +703,15 @@ export class WorldView {
     else if (this.site) this.camera.setViewOffset(this.w, this.h, 0, this.h * 0.13, this.w, this.h);
     else this.camera.clearViewOffset();
     this.camera.updateMatrixWorld();
-    this.sky.update(target, this.dist, now / 1000);
+    this.sky.update(target, this.dist, now / 1000, this.quality);
+    this.post.haze(this.sky.near, this.sky.far, this.stage ? 0 : 1);
+    tend(target, this.dist, this.quality);
+    for (const l of this.lands.values()) if (l.grass) l.grass.visible = !this.stage && this.quality > 0.5 && this.near(l.of.cx, l.of.cy) && Math.max(Math.abs(l.of.cx - chunkOf(this.x)), Math.abs(l.of.cy - chunkOf(this.y))) < 2;
+    this.motes.visible = !this.stage && this.quality > 0.5 && !reduced();
+    (this.motes.material as THREE.ShaderMaterial).uniforms.uPx.value = this.h * this.renderer.getPixelRatio() * 1.4;
     this.creatures(dt, now);
     this.particles(dt);
-    this.renderer.render(this.scene, this.camera);
+    this.post.render(this.scene, this.camera);
   };
 
   private steer(dt: number) {
@@ -793,8 +786,6 @@ export class WorldView {
   }
 
   private creatures(dt: number, now: number) {
-    const light = this.sky.tint.clone().lerp(new THREE.Color(1, 1, 1), 0.12);
-    for (const m of this.skins.values()) m.color.copy(light);
     const reach = this.radius * CHUNK + 70;
     const { studio } = this;
     for (const a of this.actors.values()) {
@@ -808,10 +799,13 @@ export class WorldView {
       a.y += dy;
       a.h += (this.floor(a.x, a.y) - a.h) * (1 - Math.exp(-dt * 11));
       a.speed += (Math.hypot(dx, dy) / dt - a.speed) * Math.min(1, dt * 8);
-      const side = dx * Math.cos(this.yaw) - dy * Math.sin(this.yaw);
-      if (Math.abs(side) > 0.004) a.facing = side < 0 ? -1 : 1;
       const asleep = v.activity === 'sleeping';
       const walking = a.speed > 0.35;
+      a.rest = walking ? 0 : a.rest + dt;
+      // Look where it is going, and turn to the camera after a while of standing still
+      const wish = walking ? Math.atan2(v.x - a.x, v.y - a.y) : a.rest > 1.2 && !asleep ? this.yaw + 0.35 : a.heading;
+      a.heading += Math.atan2(Math.sin(wish - a.heading), Math.cos(wish - a.heading)) * (1 - Math.exp(-dt * 7));
+      if (!a.figure) { a.figure = Figure.of(v.preset, v.colorVariant); if (a.figure) a.mesh.add(a.figure.root); }
       a.hop += dt * (walking ? 6 + a.speed * 1.7 : asleep ? 1.2 : 2.4);
       const lift = walking ? Math.abs(Math.sin(a.hop)) * 0.45 : 0;
       const squash = walking ? Math.sin(a.hop * 2) * 0.07 : Math.sin(a.hop) * 0.028;
@@ -819,12 +813,15 @@ export class WorldView {
       if (a.blinkAt < -0.13) a.blinkAt = 1.5 + Math.random() * 4;
       const size = 2.3 * Math.max(1, this.dist / 75);
       const tall = size * (1 - squash) * (asleep ? 0.86 : 1);
-      a.mesh.material = this.skin(v, asleep || a.blinkAt < 0);
-      a.mesh.position.set(a.x + 0.5, a.h + tall * 0.43 + lift, a.y + 0.5);
-      a.mesh.scale.set(size * (1 + squash) * a.facing, tall, 1);
-      a.mesh.rotation.set(0, this.yaw, walking ? Math.sin(a.hop) * 0.07 : 0);
+      a.figure?.blink(asleep || a.blinkAt < 0);
+      const unit = size * 0.112;
+      a.mesh.visible = !this.stage;
+      a.mesh.position.set(a.x + 0.5, a.h + lift, a.y + 0.5);
+      a.mesh.scale.set(unit * (1 + squash), unit * (tall / size), unit * (1 + squash));
+      a.mesh.rotation.y = a.heading;
+      if (a.figure) a.figure.pose.rotation.set(walking ? 0.13 : asleep ? 0.1 : 0, 0, walking ? Math.sin(a.hop) * 0.09 : Math.sin(a.hop * 0.5) * 0.02);
       const swims = a.h < -0.4;
-      a.shadow.visible = !swims;
+      a.shadow.visible = !swims && !this.stage && !this.sky.sun.castShadow;
       a.shadow.position.set(a.x + 0.5, a.h + 0.07, a.y + 0.5);
       a.shadow.scale.setScalar(size * (0.85 - lift * 0.4));
 

@@ -3,6 +3,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { api } from '../net/api';
 import type { Placement, PlotInfo } from '../types';
 import { UNIT, heightOf } from './land';
+import { coverOf, grassy, leafy } from './leaves';
 import { lookOf, revealDepth, surface } from './materials';
 import { CHUNK } from './terrain';
 
@@ -38,7 +39,7 @@ export class PartView {
   private readonly own: { m: THREE.MeshStandardMaterial; color: THREE.Color }[] = [];
   private tint: string | undefined;
 
-  constructor(readonly name: string, readonly mark: string, node: THREE.Object3D, readonly pivot: THREE.Vector3) {
+  constructor(readonly name: string, readonly mark: string, node: THREE.Object3D, readonly pivot: THREE.Vector3, covered: Set<number>) {
     this.group.name = name;
     this.content.position.copy(pivot).negate();
     this.group.add(this.content);
@@ -49,7 +50,7 @@ export class PartView {
       const look = lookOf(o.material as THREE.MeshStandardMaterial);
       const m = surface(look, this.reveal);
       if (look.alpha === 1) this.own.push({ m, color: look.color.clone() });
-      const mesh = new THREE.Mesh(o.geometry, m);
+      const mesh = new THREE.Mesh(look.pattern === 'leaf' ? leafy(o.geometry, 0.55, 9000) : look.pattern === 'grass' ? grassy(o.geometry, covered) : o.geometry, m);
       mesh.castShadow = look.alpha === 1 && look.glow < 0.5;
       mesh.receiveShadow = true;
       mesh.customDepthMaterial = depth;
@@ -152,6 +153,9 @@ export class PlotView {
 
   private async load(url: string, show: boolean) {
     const g = await loader.loadAsync(url);
+    const solid: THREE.Mesh[] = [];
+    g.scene.traverse((o) => { if (o instanceof THREE.Mesh && lookOf(o.material as THREE.MeshStandardMaterial).pattern !== 'grass') solid.push(o); });
+    const covered = coverOf(solid);
     const seen = new Set<string>();
     let wait = 0;
     for (const node of [...g.scene.children]) {
@@ -160,7 +164,7 @@ export class PlotView {
       const mark = fingerprint(node);
       const old = this.parts.get(name);
       if (old?.mark === mark) continue;
-      const p = new PartView(name, mark, node, new THREE.Vector3(...((node.userData.pivot ?? [0, 0, 0]) as [number, number, number])));
+      const p = new PartView(name, mark, node, new THREE.Vector3(...((node.userData.pivot ?? [0, 0, 0]) as [number, number, number])), covered);
       old?.dispose();
       this.parts.set(name, p);
       this.group.add(p.group);

@@ -326,6 +326,9 @@ export class WorldView {
 
   private setup() {
     const s = this.scene!;
+    // Phaser's additive blend scales by destination alpha, which draws boxes on a transparent canvas
+    const { gl, blendModes } = this.game.renderer as Phaser.Renderer.WebGL.WebGLRenderer;
+    blendModes[Phaser.BlendModes.ADD].func = [gl.ONE, gl.ONE];
     const { canvas, frames } = paintAtlas();
     const atlas = s.textures.addCanvas('atlas', canvas)!;
     for (const [name, [x, y]] of Object.entries(frames)) atlas.add(name, 0, x, y, CELL, CELL);

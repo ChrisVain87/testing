@@ -1,6 +1,6 @@
 # Creature World
 
-Raise one small creature, tell it who to be, and let an AI of your choice take it out into an endless shared world. It explores, claims land, builds, makes friends, picks fights and invents new biomes that stay on the map for everyone. You get one new prompt every four hours.
+Hatch a small creature, get a piece of land, and fill it with anything you can imagine in 3D. Describe it and the AI of your choice models it, looks at the result from two sides and improves it. Or bring your own 3D files. Everything stands in one shared world that others can walk through.
 
 ## Run it
 
@@ -16,24 +16,30 @@ No API key? Pick **Instinct** when hatching. It is a set of built-in habits, not
 
 With Docker: put `JWT_SECRET`, `JWT_REFRESH_SECRET` and `ENCRYPTION_KEY` in `.env`, run `docker compose up --build` and open http://localhost:8080.
 
+## Building
+
+Press **Build**. On the left you talk to your AI: ask for something, then keep changing it ("make the roof blue", "add a pond"). *Careful* and *Masterpiece* let it inspect its own work once or twice; the expected cost on your key is shown before you start.
+
+Click any part to move, turn, resize, recolour, copy or remove it. Every step can be undone.
+
+**Files:** GLB, glTF, OBJ (with MTL and textures), FBX, STL, PLY, DAE, 3MF, 3DS, AMF, USD/USDZ, VRML, MagicaVoxel, STEP, IGES, BREP, or a zip with any of these. They are converted in your browser: scaled to fit, simplified to 180,000 triangles and stored as GLB. Animations are not kept. Blender, SketchUp, 3ds Max and similar files have to be exported to GLB first.
+
+**Sharing:** the Share button copies a link that shows a preview picture in chats and opens straight at your creation.
+
 ## Controls
 
-Drag to pan, scroll or pinch to zoom, WASD or arrows to move, click a creature or the ground to see what it is.
+Drag to move around, right-drag or shift-drag to turn, scroll or pinch to zoom, WASD and Q/E on a keyboard, double-click to go somewhere. At a creation, dragging turns around it.
 
 ## How it works
 
-```
-your prompt → queue (BullMQ) → model → checked plan → simulation at 10 Hz → sockets → your screen
-```
-
 | Where | What |
 |---|---|
-| `backend/src/llm` | One prompt for four providers, strict parsing of what comes back, memory recall, the instinct planner |
-| `backend/src/simulation` | The tick loop, A* pathfinding, and every action a creature can do |
-| `backend/src/world` | Seeded terrain; only tiles that differ from it are stored |
-| `backend/src/realtime` | Socket rooms per map chunk, so you only hear about what you can see |
-| `frontend/src/world` | A WebGL 2 shader for the ground, Phaser for what stands on it, DOM for names and speech |
-| `frontend/src/creatures` | The twelve species, drawn in code |
+| `backend/src/build/shapes.ts` | The modelling language: solids, lathes, extrusions, tubes, melted blobs, walls with openings, roofs, trees. Turns text into geometry, on a strict budget |
+| `backend/src/build/design.ts` | What the model is told, and how its answer is read |
+| `backend/src/build/glb.ts`, `picture.ts` | Writes and strictly checks glTF; a small software renderer that gives the model eyes and makes previews |
+| `backend/src/build/templates.ts` | Eight hand-written designs, used by Instinct and the wild creatures |
+| `backend/src/llm`, `simulation`, `world`, `realtime` | Creature plans, the 10 Hz simulation with A*, seeded terrain, sockets per map chunk |
+| `frontend/src/world` | Three.js: rolling land, water, sky, materials projected from three sides, the file importer |
 
 Settings such as the cooldown (`PROMPT_COOLDOWN_MINUTES`) and the number of wild creatures (`WILD_CREATURES`) are in `backend/.env`.
 
@@ -42,6 +48,9 @@ Settings such as the cooldown (`PROMPT_COOLDOWN_MINUTES`) and the number of wild
 ## Good to know
 
 - API keys are stored with AES-256-GCM and never sent back to the browser. Prompts and plans are visible to their owner only.
+- Creations and the files in them can be viewed, and so downloaded, by anyone. Only add models you may share.
+- Uploads are checked and size-limited, but nobody looks at what they depict. Arrange moderation before opening this to the public.
+- CAD files are read by [occt-import-js](https://github.com/kovacsv/occt-import-js) (LGPL-2.1).
 - When a model call fails for good, the reason is shown and the cooldown is lifted.
 - The simulation runs in a single process. Running several needs the creatures split over workers and a Redis adapter for Socket.io.
 - Memory recall uses importance, recency and word overlap, not embeddings.

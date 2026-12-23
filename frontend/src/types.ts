@@ -37,8 +37,21 @@ export interface TileBatch {
   cx: number; cy: number; tiles: TileOverride[];
   owners: Record<string, OwnerInfo>; biomes: Record<string, BiomeInfo>;
 }
-export interface ChunkPayload extends TileBatch { types: string; heights: string; structures: StructureInfo[] }
+export interface ChunkPayload extends TileBatch { types: string; heights: string; structures: StructureInfo[]; plot: PlotInfo | null }
 export interface TopBiome {
   id: string; name: string; base: string; color: number; description: string; tileCount: number;
   creature: { name: string; preset: string; colorVariant: number; posX: number; posY: number };
+}
+
+/** What the owner did to a part by hand: moved, turned (degrees), scaled, recoloured */
+export interface Placement { p?: number[]; r?: number[]; s?: number[]; c?: string }
+export interface AssetInfo { id: string; name: string; size: number[]; triangles: number }
+export interface PlotInfo {
+  id: string; slug: string; title: string; cx: number; cy: number; ground: number; version: number; triangles: number;
+  creatureId: string; owner: string; color: number; wild: boolean;
+}
+export interface BuildMessage { id: string; role: 'you' | 'builder'; text: string; tokensIn: number; tokensOut: number; createdAt: string }
+export interface Estimate { tokensIn: number; tokensOut: [number, number]; dollars: [number, number] | null }
+export interface BuildView {
+  plot: PlotInfo; busy: boolean; canUndo: boolean; parts: string[]; messages: BuildMessage[]; assets: AssetInfo[]; added?: string; estimates: Estimate[] | null;
 }

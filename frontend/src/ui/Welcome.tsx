@@ -17,7 +17,7 @@ export function Landing() {
   return (
     <main className="landing">
       <h1>Creature<br />World</h1>
-      <p className="lead">Raise one small creature. Tell it who to be. Then an AI of your choice takes it out into a world that never ends, and never stops changing.</p>
+      <p className="lead">Hatch a small creature and tell it what to build. The AI of your choice shapes it in 3D, or you bring your own models, in a world where everyone can come and look.</p>
       <div className="row">
         <button className="btn big" onClick={() => (user ? go('create') : go('auth'))}>Hatch a creature</button>
         {!user && <button className="btn ghost big" onClick={() => go('auth')}>Sign in</button>}

@@ -1,6 +1,7 @@
 // Creature World — plain PostgreSQL, no extensions required.
 generator client {
-  provider = "prisma-client-js"
+  provider        = "prisma-client-js"
+  previewFeatures = ["omitApi"]
 }
 
 datasource db {
@@ -75,6 +76,8 @@ model Creature {
   structures Structure[]
   memories   Memory[]
   biomes     Biome[]
+  plot       Plot?
+  assets     Asset[]
   allies     Alliance[]  @relation("from")
   allyOf     Alliance[]  @relation("to")
 
@@ -175,4 +178,75 @@ model ModerationReport {
   createdAt  DateTime @default(now())
 
   @@unique([reporterId, creatureId])
+}
+
+/// A building site of 64 by 64 units in the middle of one map chunk
+model Plot {
+  id         String   @id @default(uuid())
+  slug       String   @unique
+  creature   Creature @relation(fields: [creatureId], references: [id], onDelete: Cascade)
+  creatureId String   @unique
+  chunkX     Int
+  chunkY     Int
+  /// Terrain height (0-255) the ground is levelled to
+  ground     Int
+  title      String
+  /// Named parts written in the modelling language. Plain json, because jsonb would lose their order
+  parts      Json     @default("{}") @db.Json
+  /// What the owner moved, turned, scaled or recoloured by hand, per part
+  place      Json     @default("{}")
+  /// The parts as gzipped glTF binary
+  shape      Bytes
+  /// Goes up when `shape` changes, `version` when anything does
+  shapeVersion Int    @default(1)
+  version    Int      @default(1)
+  triangles  Int      @default(0)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+  history    PlotVersion[]
+  messages   BuildMessage[]
+
+  @@unique([chunkX, chunkY])
+}
+
+/// A 3D file somebody added, converted to glTF binary by their browser
+model Asset {
+  id         String   @id @default(uuid())
+  creature   Creature @relation(fields: [creatureId], references: [id], onDelete: Cascade)
+  creatureId String
+  name       String
+  data       Bytes
+  bytes      Int
+  triangles  Int
+  /// Width, height, depth
+  size       Float[]
+  createdAt  DateTime @default(now())
+
+  @@index([creatureId])
+}
+
+model PlotVersion {
+  id        String   @id @default(uuid())
+  plot      Plot     @relation(fields: [plotId], references: [id], onDelete: Cascade)
+  plotId    String
+  title     String
+  parts     Json     @db.Json
+  place     Json
+  createdAt DateTime @default(now())
+
+  @@index([plotId, createdAt])
+}
+
+model BuildMessage {
+  id        String   @id @default(uuid())
+  plot      Plot     @relation(fields: [plotId], references: [id], onDelete: Cascade)
+  plotId    String
+  /// 'you' or 'builder'
+  role      String
+  text      String
+  tokensIn  Int      @default(0)
+  tokensOut Int      @default(0)
+  createdAt DateTime @default(now())
+
+  @@index([plotId, createdAt])
 }

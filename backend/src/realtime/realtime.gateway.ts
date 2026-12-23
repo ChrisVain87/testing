@@ -95,6 +95,16 @@ export class RealtimeGateway implements OnGatewayConnection, OnApplicationShutdo
     this.server.to(room(e.cx, e.cy)).emit('structure', e);
   }
 
+  @OnEvent('world.plot')
+  plot(e: { plot: { cx: number; cy: number } }) {
+    this.server.to(room(e.plot.cx, e.plot.cy)).emit('plot', e);
+  }
+
+  @OnEvent('build.progress')
+  progress({ creatureId, ...e }: { creatureId: string }) {
+    this.server.to(`me:${creatureId}`).emit('build', e);
+  }
+
   @OnEvent('sim.say')
   say(e: { id: string; x: number; y: number; text: string }) {
     this.server.to(room(chunkOf(e.x), chunkOf(e.y))).emit('say', { id: e.id, text: e.text });

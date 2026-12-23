@@ -131,6 +131,35 @@ export class SimulationService implements OnApplicationBootstrap, OnApplicationS
     this.interrupt(b);
   }
 
+  /** Send a creature to a building site and keep it busy there, then let it pick up its plan again. */
+  work(id: string, site: { cx: number; cy: number }, title: string) {
+    const b = this.bodies.get(id);
+    if (!b) return;
+    this.interrupt(b);
+    b.asleep = false;
+    b.script = this.labour(b, site, title);
+  }
+  release(id: string) {
+    const b = this.bodies.get(id);
+    if (b) this.interrupt(b);
+  }
+
+  private async *labour(b: Body, site: { cx: number; cy: number }, title: string): Script {
+    const rim = () => {
+      const [ox, oy, t] = [site.cx * 64, site.cy * 64, 6 + Math.random() * 52];
+      return pick([{ x: ox + t, y: oy + 6 }, { x: ox + 6, y: oy + t }, { x: ox + t, y: oy + 58 }, { x: ox + 58, y: oy + t }]);
+    };
+    const start = rim();
+    if (Math.hypot(start.x - b.x, start.y - b.y) > 300) { b.x = Math.round(start.x); b.y = Math.round(start.y); b.moved = true; }
+    this.act(b, `building ${title}`);
+    // Ends by itself after ten minutes in case nobody calls it back
+    for (const until = Date.now() + 600_000; Date.now() < until; ) {
+      const to = rim();
+      yield* this.travel(b, { x: Math.round(to.x), y: Math.round(to.y) }, 80);
+      yield 1.5;
+    }
+  }
+
   setPrompt(id: string, prompt: string, provider: string) {
     const b = this.bodies.get(id);
     if (!b) return;
@@ -183,7 +212,7 @@ export class SimulationService implements OnApplicationBootstrap, OnApplicationS
       if (b.energy < b.maxEnergy * 0.5) return;
       b.asleep = false;
       this.act(b, 'waking up');
-    } else if (b.energy < 3) {
+    } else if (b.energy < 3 && !b.activity.startsWith('building ')) {
       b.asleep = true;
       this.act(b, 'sleeping');
       return;
@@ -305,7 +334,7 @@ export class SimulationService implements OnApplicationBootstrap, OnApplicationS
     switch (a.type) {
       case 'move_to':
         this.act(b, 'travelling');
-        return yield* this.travel(b, a, 400);
+        return yield* this.travel(b, this.world.beside(a.x, a.y), 400);
       case 'explore': {
         this.act(b, `exploring${a.direction === 'random' ? '' : ' ' + a.direction}`);
         yield* this.travel(b, this.heading(b, a.direction, a.distance), a.distance * 1.5);
@@ -520,12 +549,12 @@ export class SimulationService implements OnApplicationBootstrap, OnApplicationS
       x = Math.round(b.homeX + (Math.random() - 0.5) * 40);
       y = Math.round(b.homeY + (Math.random() - 0.5) * 40);
     }
-    return { x, y };
+    return this.world.beside(x, y);
   }
 
   private async *approach(b: Body, a: { x?: number; y?: number }): Script {
     if (a.x === undefined || a.y === undefined) return;
-    if (Math.hypot(a.x - b.x, a.y - b.y) < 120) yield* this.travel(b, { x: a.x, y: a.y }, 150);
+    if (Math.hypot(a.x - b.x, a.y - b.y) < 120) yield* this.travel(b, this.world.beside(a.x, a.y), 150);
   }
 
   /** Walk in legs of up to 36 tiles, so long journeys stay cheap to plan. */
@@ -554,6 +583,7 @@ export class SimulationService implements OnApplicationBootstrap, OnApplicationS
   /** Dry, unbuilt and not somebody else's. Bridges are the exception: they want water. */
   private async freeSpot(b: Body, wet: boolean): Promise<Point | null> {
     for (const p of disc(Math.round(b.x), Math.round(b.y), 5).sort(() => Math.random() - 0.5)) {
+      if (disc(p.x, p.y, 1).some((q) => this.world.onPlot(q.x, q.y))) continue;
       const owner = await this.world.ownerAt(p.x, p.y);
       if (owner && owner !== b.id) continue;
       const ground = await Promise.all(disc(p.x, p.y, 1).map((q) => this.world.terrainAt(q.x, q.y)));

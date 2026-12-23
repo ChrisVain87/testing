@@ -1,5 +1,6 @@
 import { Injectable, OnModuleInit } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import type { Creature, Plot } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service';
 import { CHUNK, COST, SEA, TERRAIN, Terrain, TerrainGenerator, chunkOf, mod } from './terrain';
 
@@ -24,7 +25,21 @@ interface Chunk {
   structures: StructureInfo[];
 }
 
+/** One building site, in the middle of a chunk. */
+export interface PlotInfo {
+  id: string; slug: string; title: string; cx: number; cy: number; ground: number; version: number; triangles: number;
+  creatureId: string; owner: string; color: number; wild: boolean;
+}
+/** A plot covers this many tiles in from each edge of its chunk; 64 units of 3/4 tile. */
+export const PLOT_INSET = 8;
+const onPlotTile = (v: number) => { const m = mod(v, CHUNK); return m >= PLOT_INSET && m < CHUNK - PLOT_INSET; };
+
 export interface PaintTile { x: number; y: number }
+
+export const plotInfo = (p: Omit<Plot, 'shape' | 'parts' | 'place'> & { creature: Creature }): PlotInfo => ({
+  id: p.id, slug: p.slug, title: p.title, cx: p.chunkX, cy: p.chunkY, ground: p.ground, version: p.version, triangles: p.triangles,
+  creatureId: p.creatureId, owner: p.creature.name, color: p.creature.color, wild: p.creature.isWild,
+});
 
 const MAX_CACHED = 1500;
 
@@ -39,6 +54,7 @@ export class WorldService implements OnModuleInit {
   private readonly ready = new Map<string, Chunk>();
   readonly owners = new Map<string, OwnerInfo>();
   readonly biomes = new Map<string, BiomeInfo>();
+  readonly plots = new Map<string, PlotInfo>();
 
   constructor(private readonly prisma: PrismaService, private readonly events: EventEmitter2) {}
 
@@ -48,6 +64,8 @@ export class WorldService implements OnModuleInit {
       update: {},
       create: { id: 1, seed: Math.floor(Math.random() * 2 ** 31) },
     });
+    const plots = await this.prisma.plot.findMany({ omit: { shape: true, parts: true, place: true }, include: { creature: true } });
+    for (const p of plots) this.plots.set(`${p.chunkX},${p.chunkY}`, plotInfo(p));
     this.generator = new TerrainGenerator(world.seed);
     for (const b of await this.prisma.biome.findMany()) {
       this.biomes.set(b.id, { id: b.id, name: b.name, base: b.base as Terrain, color: b.color });
@@ -108,6 +126,7 @@ export class WorldService implements OnModuleInit {
       heights: Buffer.from(c.heights).toString('base64'),
       ...this.describe([...c.overrides.values()], c.structures),
       structures: c.structures,
+      plot: this.plots.get(`${cx},${cy}`) ?? null,
     };
   }
 
@@ -154,6 +173,8 @@ export class WorldService implements OnModuleInit {
     return (x: number, y: number) => {
       const c = map.get(`${chunkOf(x)},${chunkOf(y)}`);
       if (!c) return Infinity;
+      // Walk around building sites rather than through them
+      if (this.onPlot(x, y)) return 60;
       if (c.structures.some((s) => s.x === x && s.y === y && s.type === 'bridge')) return 1;
       return COST[this.typeIn(c, x, y)];
     };
@@ -187,6 +208,7 @@ export class WorldService implements OnModuleInit {
       for (const { x, y } of group) {
         const i = mod(y, CHUNK) * CHUNK + mod(x, CHUNK);
         const old = c.overrides.get(i);
+        if (this.onPlot(x, y)) continue;
         if (old?.o && old.o !== creatureId) continue;
         // Open sea can't be owned, only turned into something else
         if (!look && TERRAIN[old?.t ?? c.types[i]] === 'water') continue;
@@ -203,11 +225,12 @@ export class WorldService implements OnModuleInit {
         rows.push({ x, y, type: next.t === null ? null : TERRAIN[next.t], biomeId: next.b });
       }
       if (!changed.length) continue;
+      // Empty strings stand in for null: Prisma mis-encodes arrays that mix null and text
       await this.prisma.$executeRaw`
         INSERT INTO "Tile" ("x","y","chunkX","chunkY","type","biomeId","ownerId")
-        SELECT u.x, u.y, ${cx}::int, ${cy}::int, u.type, u.biome, ${creatureId}
+        SELECT u.x, u.y, ${cx}::int, ${cy}::int, NULLIF(u.type, ''), NULLIF(u.biome, ''), ${creatureId}
         FROM unnest(${rows.map((r) => r.x)}::int[], ${rows.map((r) => r.y)}::int[],
-                    ${rows.map((r) => r.type)}::text[], ${rows.map((r) => r.biomeId)}::text[]) AS u(x, y, type, biome)
+                    ${rows.map((r) => r.type ?? '')}::text[], ${rows.map((r) => r.biomeId ?? '')}::text[]) AS u(x, y, type, biome)
         ON CONFLICT ("x","y") DO UPDATE
           SET "type" = EXCLUDED."type", "biomeId" = EXCLUDED."biomeId", "ownerId" = EXCLUDED."ownerId"`;
       this.events.emit('world.tiles', { cx, cy, ...this.describe(changed) });
@@ -238,6 +261,56 @@ export class WorldService implements OnModuleInit {
     return info;
   }
 
+  onPlot = (x: number, y: number) =>
+    onPlotTile(x) && onPlotTile(y) && this.plots.has(`${chunkOf(x)},${chunkOf(y)}`);
+
+  /** The nearest spot beside a building site, for anyone who meant to walk onto it. */
+  beside(x: number, y: number) {
+    if (!this.onPlot(x, y)) return { x, y };
+    const [mx, my] = [mod(x, CHUNK), mod(y, CHUNK)];
+    const [dx, dy] = [mx < 32 ? 4 - mx : 59 - mx, my < 32 ? 4 - my : 59 - my];
+    return Math.abs(dx) < Math.abs(dy) ? { x: x + dx, y } : { x, y: y + dy };
+  }
+
+  /** The closest chunk that is mostly dry, has no plot yet and holds nothing another player made. */
+  async findPlotSite(x: number, y: number): Promise<{ cx: number; cy: number; ground: number }> {
+    const [ox, oy] = [chunkOf(x), chunkOf(y)];
+    const candidates: { cx: number; cy: number; d: number }[] = [];
+    for (let cy = oy - 30; cy <= oy + 30; cy++) for (let cx = ox - 30; cx <= ox + 30; cx++) candidates.push({ cx, cy, d: Math.hypot((cx + 0.5) * CHUNK - x, (cy + 0.5) * CHUNK - y) });
+    candidates.sort((a, b) => a.d - b.d);
+    for (const { cx, cy } of candidates) {
+      // Leave a chunk of landscape between neighbours
+      if ([-1, 0, 1].some((dy) => [-1, 0, 1].some((dx) => this.plots.has(`${cx + dx},${cy + dy}`)))) continue;
+      const heights: number[] = [];
+      for (let j = PLOT_INSET; j < CHUNK - PLOT_INSET; j += 6) for (let i = PLOT_INSET; i < CHUNK - PLOT_INSET; i += 6) heights.push(this.generator.sample(cx * CHUNK + i, cy * CHUNK + j).height);
+      heights.sort((a, b) => a - b);
+      if (heights[Math.floor(heights.length * 0.2)] < SEA + 2) continue;
+      if (heights[Math.floor(heights.length * 0.9)] - heights[Math.floor(heights.length * 0.1)] > 55) continue; // too steep
+      const theirs = { chunkX: cx, chunkY: cy, owner: { isWild: false } };
+      if ((await this.prisma.tile.findFirst({ where: theirs })) || (await this.prisma.structure.findFirst({ where: theirs }))) continue;
+      return { cx, cy, ground: Math.max(SEA + 8, heights[heights.length >> 1]) };
+    }
+    throw new Error('There is no room nearby for another building site');
+  }
+
+  /** Register a plot and clear what wild creatures left on its ground. */
+  async openPlot(info: PlotInfo) {
+    this.plots.set(`${info.cx},${info.cy}`, info);
+    const c = await this.load(info.cx, info.cy);
+    const inside = { chunkX: info.cx, chunkY: info.cy };
+    const area = (n: number) => ({ gte: n * CHUNK + PLOT_INSET, lt: (n + 1) * CHUNK - PLOT_INSET });
+    const where = { ...inside, x: area(info.cx), y: area(info.cy) };
+    await this.prisma.$transaction([this.prisma.tile.deleteMany({ where }), this.prisma.structure.deleteMany({ where })]);
+    for (const i of [...c.overrides.keys()]) if (onPlotTile(i % CHUNK) && onPlotTile(Math.floor(i / CHUNK))) c.overrides.delete(i);
+    c.structures = c.structures.filter((s) => !this.onPlot(s.x, s.y));
+    this.events.emit('world.plot', { plot: info, opened: true });
+  }
+
+  updatePlot(info: PlotInfo, patch: Partial<PlotInfo>) {
+    Object.assign(info, patch);
+    this.events.emit('world.plot', { plot: info, opened: false });
+  }
+
   /** Nearest dry tile, searched outwards in rings. */
   async findLand(x: number, y: number, reach = 80) {
     for (let r = 0; r <= reach; r += 2) {
@@ -246,7 +319,7 @@ export class WorldService implements OnModuleInit {
         const px = Math.round(x + Math.cos(a) * r);
         const py = Math.round(y + Math.sin(a) * r);
         const { height, type } = this.generator.sample(px, py);
-        if (height > SEA + 5 && type !== 'lava' && !(await this.ownerAt(px, py))) return { x: px, y: py };
+        if (height > SEA + 5 && type !== 'lava' && !this.onPlot(px, py) && !(await this.ownerAt(px, py))) return { x: px, y: py };
       }
     }
     return { x, y };

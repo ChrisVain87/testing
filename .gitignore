@@ -11,11 +11,8 @@ node_modules/
 
 # Build output
 dist/
-build/
 */dist/
-*/build/
 .next/
-out/
 
 # TypeScript
 *.tsbuildinfo
@@ -49,7 +46,6 @@ postgres_data/
 redis_data/
 
 # Prisma
-generated/
 
 # Testing
 *.spec.js.snap

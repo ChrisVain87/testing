@@ -1,172 +1,245 @@
-import Phaser from 'phaser';
+import * as THREE from 'three';
+import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { drawCreature } from '../creatures/art';
 import { socket } from '../net/socket';
-import type { CreatureView } from '../types';
+import type { CreatureView, PlotInfo } from '../types';
 import { ChunkStore, type Chunk } from './chunks';
-import { Ground, MAX_VIEW_TILES } from './ground';
-import { CELL, FLORA, FOOT, GLOW, STRUCTURE_NAMES, paintAtlas } from './scenery';
-import { CHUNK, TERRAIN, chunkOf, css, daylight, mod } from './terrain';
+import { FLORA, INSET, SURFACE, UNIT, groundAt, heightOf, inPlot, meshChunk } from './land';
+import { landMaterial, lookOf, surface, waterMaterial } from './materials';
+import { PlotView, loader, type PartView } from './plots';
+import { Sky } from './sky';
+import { CHUNK, TERRAIN, chunkOf, css, mod } from './terrain';
 
-const U = 64; // Phaser units per tile
-type Img = Phaser.GameObjects.Image;
-
-interface Prop { x: number; y: number; frame: string; size: number; flip: boolean; tint: number; owner?: number }
 interface Actor {
-  view: CreatureView; x: number; y: number; seen: number; hop: number; speed: number; facing: number; blinkAt: number;
-  shadow: Img; body: Img; label: HTMLDivElement; bubble: HTMLDivElement | null; bubbleUntil: number;
+  view: CreatureView; x: number; y: number; h: number; seen: number; hop: number; speed: number; facing: number; blinkAt: number;
+  mesh: THREE.Mesh; shadow: THREE.Mesh; hidden: boolean; checkAt: number; label: HTMLDivElement; bubble: HTMLDivElement | null; bubbleUntil: number;
 }
 export interface TileInfo { x: number; y: number; name: string; color: number; invented: boolean; owner?: string; structure?: { type: string; name: string | null } }
+export type Tool = 'translate' | 'rotate' | 'scale';
+type Piece = { geometry: THREE.BufferGeometry; material: THREE.MeshStandardMaterial; team: boolean };
+const TEAM = new THREE.Color(0xff00ff);
 
 const hash = (x: number, y: number, k: number) => {
   let h = Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(k, 2147483647);
   h = Math.imul(h ^ (h >>> 13), 1274126177);
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 };
-const multiply = (color: number, rgb: number[]) => {
-  const f = (shift: number, i: number) => Math.min(255, ((color >> shift) & 255) * rgb[i]) << shift;
-  return f(16, 0) | f(8, 1) | f(0, 2);
-};
 const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+const FOV = 40;
+const TAN = Math.tan((FOV * Math.PI) / 360);
+const clamp = THREE.MathUtils.clamp;
 
-/**
- * The living map: a WebGL ground layer, a transparent Phaser layer for everything that stands
- * on it, and DOM labels on top. It is mounted once and outlives page changes.
- */
+/** The world in 3D. Mounted once; every screen of the app is laid over it. */
 export class WorldView {
   readonly store = new ChunkStore();
   readonly actors = new Map<string, Actor>();
-  /** Camera centre in tiles and zoom in CSS pixels per tile */
-  x = 0; y = 0; zoom = 26;
+  /** Camera target in tiles; `y` is south, like everywhere else in the game */
+  x = 0; y = 0;
   onSelect: (c: CreatureView | null) => void = () => {};
   onTile: (t: TileInfo | null) => void = () => {};
+  onPlotTap: (p: PlotInfo) => void = () => {};
   onFollow: (id: string | null) => void = () => {};
+  onPart: (name: string | null) => void = () => {};
+  onArrange: (part: PartView) => void = () => {};
 
-  private goalZoom = 26;
+  private lift = 1; private yaw = 0.7; private pitch = 0.78; private dist = 60;
+  private goalYaw = 0.7; private goalPitch = 0.78; private goalDist = 40;
   private vx = 0; private vy = 0;
-  private flight: { x0: number; y0: number; x1: number; y1: number; z0: number; z1: number; t: number; dur: number } | null = null;
+  private flight: { x0: number; y0: number; l0: number; x1: number; y1: number; l1: number | null; d0: number; d1: number; t: number; dur: number } | null = null;
   private followId: string | null = null;
-  /** Spectators drift from creature to creature */
   private tour = false; private tourUntil = 0;
   private mineId: string | null = null;
+  /** Orbiting a creation instead of roaming the map */
+  private site: PlotInfo | null = null;
+  private spin = false;
 
-  private readonly ground: Ground;
-  private readonly game: Phaser.Game;
-  private scene: Phaser.Scene | null = null;
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly scene = new THREE.Scene();
+  private readonly camera = new THREE.PerspectiveCamera(FOV, 1, 0.5, 900);
+  private readonly sky: Sky;
   private readonly labels = document.createElement('div');
-  private readonly props = new Map<string, Prop[]>();
-  private readonly dirtyProps = new Set<string>();
-  private readonly pool: Img[] = [];
-  private readonly glows: Img[] = [];
-  private windowKey = '';
-  private sprouts = new Map<string, number>();
-  private sparks!: Phaser.GameObjects.Particles.ParticleEmitter;
-  private flies!: Phaser.GameObjects.Particles.ParticleEmitter;
+  private readonly landMat = landMaterial();
+  private readonly seaMat = waterMaterial();
+  private readonly lands = new Map<string, { land?: THREE.Mesh; sea?: THREE.Mesh; of: Chunk }>();
+  private readonly dirty = new Set<string>();
+  private kit: Map<string, Piece[]> | null = null;
+  private readonly teams = new Map<string, THREE.Material>();
+  private readonly flora = new Map<string, THREE.InstancedMesh[]>();
+  private readonly buildings = new THREE.Group();
+  private readonly plants = new Map<string, { model: string; m: THREE.Matrix4; c: THREE.Color }[]>();
+  private floraDirty = true; private floraAt = '';
+  readonly plots = new Map<string, PlotView>();
+  private readonly plotTags = new Map<string, HTMLDivElement>();
+  private readonly skins = new Map<string, THREE.MeshBasicMaterial>();
+  private readonly card = new THREE.PlaneGeometry(1, 1);
+  private readonly blob: THREE.MeshBasicMaterial;
+  private readonly gizmo: TransformControls;
+  private studio = false;
+  private chosen: string | null = null;
+  private readonly fence: THREE.LineLoop;
+  private readonly bits: { p: THREE.Vector3; v: THREE.Vector3; life: number; c: THREE.Color }[] = [];
+  private readonly bitMesh: THREE.InstancedMesh;
+
   private readonly pointers = new Map<number, { x: number; y: number }>();
-  private moved = 0;
-  private lastMoveAt = 0;
+  private button = 0; private moved = 0; private lastMoveAt = 0;
   private readonly keys = new Set<string>();
   private readonly abort = new AbortController();
-  private dpr = 1; private w = 1; private h = 1;
-  private lastBox = '';
-  private asked = 0;
-  /** Share of full resolution for the ground; drops on devices that can't keep up */
-  private quality = 1; private pace = 16; private judged = 0;
+  private w = 1; private h = 1;
+  private last = performance.now(); private asked = 0; private raf = 0;
+  private quality = 1; private pace = 16; private judged = performance.now() + 5000;
 
   constructor(private readonly host: HTMLElement) {
-    this.ground = new Ground(this.store);
-    const mount = document.createElement('div');
-    mount.className = 'world-sprites';
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.toneMapping = THREE.NeutralToneMapping;
+    this.renderer.toneMappingExposure = 1.02;
     this.labels.className = 'world-labels';
-    host.append(this.ground.canvas, mount, this.labels);
+    host.append(this.renderer.domElement, this.labels);
+    this.sky = new Sky(this.scene, this.renderer);
+    this.scene.add(this.buildings);
 
-    this.store.onChunk = (c) => { this.uploadIfVisible(c); this.dirtyProps.add(`${c.cx},${c.cy}`); };
-    this.store.onTiles = (c, changed) => {
-      this.uploadIfVisible(c);
-      this.dirtyProps.add(`${c.cx},${c.cy}`);
-      for (const t of changed) {
-        const x = c.cx * CHUNK + (t.i % CHUNK);
-        const y = c.cy * CHUNK + Math.floor(t.i / CHUNK);
-        if (t.t !== null) this.sprouts.set(`${x},${y}`, performance.now());
-        if (Math.random() < 0.5) this.burst(x + 0.5, y + 0.5, 2, this.store.owners.get(t.o ?? '')?.color ?? 0xffffff);
-      }
-    };
-    this.store.onStructure = (c, s) => {
-      this.dirtyProps.add(`${c.cx},${c.cy}`);
-      this.sprouts.set(`${s.x},${s.y}`, performance.now());
-      this.burst(s.x + 0.5, s.y + 0.4, 26, 0xfff2c4);
-    };
+    const soft = document.createElement('canvas');
+    soft.width = soft.height = 64;
+    const c = soft.getContext('2d')!;
+    const g = c.createRadialGradient(32, 32, 0, 32, 32, 32);
+    g.addColorStop(0, 'rgba(20,16,50,.6)');
+    g.addColorStop(0.55, 'rgba(20,16,50,.34)');
+    g.addColorStop(1, 'rgba(20,16,50,0)');
+    c.fillStyle = g;
+    c.fillRect(0, 0, 64, 64);
+    this.blob = new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(soft), transparent: true, depthWrite: false, depthTest: true, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+    const rim = Array.from({ length: 65 }, (_, i) => { const a = Math.floor(i / 16) % 4, t = (i % 16) / 16; const [x, z] = [[t, 0], [1, t], [1 - t, 1], [0, 1 - t]][a]; return new THREE.Vector3((x - 0.5) * 64 * UNIT, 0.12, (z - 0.5) * 64 * UNIT); });
+    this.fence = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(rim), new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.55 }));
+    this.fence.visible = false;
+    // Listens on the same element as we do, and first, so it can claim a drag
+    this.gizmo = new TransformControls(this.camera, host);
+    this.gizmo.setSize(0.85);
+    this.gizmo.addEventListener('mouseUp', () => { const part = this.part; if (part) this.onArrange(part); });
+    this.bitMesh = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.15, 1), new THREE.MeshBasicMaterial(), 160);
+    this.bitMesh.count = 0;
+    this.bitMesh.frustumCulled = false;
+    this.scene.add(this.fence, this.bitMesh, this.gizmo.getHelper());
 
-    const setScene = (s: Phaser.Scene) => { this.scene = s; };
-    this.game = new Phaser.Game({
-      type: Phaser.WEBGL, parent: mount, transparent: true, width: 16, height: 16, audio: { noAudio: true }, banner: false,
-      input: { mouse: false, touch: false, keyboard: false }, scale: { mode: Phaser.Scale.NONE },
-      render: { antialias: true, premultipliedAlpha: true },
-      scene: {
-        create: function (this: Phaser.Scene) { setScene(this); },
-        update: (_t: number, ms: number) => {
-          this.judge();
-          this.frame(Math.min(ms, 250) / 1000);
-        },
-      },
-    });
-    this.game.events.once('ready', () => this.setup());
+    this.store.onChunk = (ch) => this.touch(ch, true);
+    this.store.onTiles = (ch, changed) => {
+      this.touch(ch);
+      for (const t of changed) if (Math.random() < 0.4) this.burst(ch.cx * CHUNK + (t.i % CHUNK) + 0.5, ch.cy * CHUNK + Math.floor(t.i / CHUNK) + 0.5, 1, this.store.owners.get(t.o ?? '')?.color ?? 0xffffff);
+    };
+    this.store.onStructure = (ch, s) => { this.touch(ch); this.burst(s.x + 0.5, s.y + 0.5, 22, 0xfff2c4); };
+    this.store.onPlot = (ch) => { if (ch.plot) void this.plots.get(ch.plot.id)?.sync(ch.plot); };
+
+    this.loadKitSoon();
     new ResizeObserver(() => this.resize()).observe(host);
+    this.resize();
     this.listen();
     socket.on('creatures', this.onCreatures);
     socket.on('say', this.onSay);
     socket.on('fight', this.onFight);
+    this.raf = requestAnimationFrame(this.frame);
+  }
+
+  private loadKitSoon() {
+    loader.loadAsync('/api/plots/landscape.glb').then((g) => {
+      const kit = new Map<string, Piece[]>();
+      for (const node of g.scene.children) {
+        const list: Piece[] = [];
+        node.traverse((o) => {
+          if (!(o instanceof THREE.Mesh)) return;
+          const look = lookOf(o.material as THREE.MeshStandardMaterial);
+          list.push({ geometry: o.geometry, material: surface(look), team: look.color.equals(TEAM) });
+        });
+        kit.set(String(node.userData.name ?? node.name), list);
+      }
+      this.kit = kit;
+      for (const ch of this.store.chunks.values()) this.touch(ch);
+    }, () => setTimeout(() => this.loadKitSoon(), 2500));
   }
 
   destroy() {
+    cancelAnimationFrame(this.raf);
     socket.off('creatures', this.onCreatures);
     socket.off('say', this.onSay);
     socket.off('fight', this.onFight);
+    this.gizmo.dispose();
     this.abort.abort();
     this.store.destroy();
-    this.game.destroy(true);
-    this.ground.destroy();
+    for (const p of this.plots.values()) p.dispose();
+    this.sky.dispose();
+    this.renderer.dispose();
+    this.renderer.forceContextLoss();
     this.host.replaceChildren();
   }
 
   // ── Camera API ────────────────────────────────────────────
 
-  flyTo(x: number, y: number, zoom = Math.max(this.goalZoom, 30)) {
-    this.release();
-    this.launch(x, y, zoom);
-  }
-  private launch(x: number, y: number, zoom: number) {
+  /** Pixels per tile at the centre of the screen, for things that scale with zoom */
+  get zoom() { return this.h / (2 * TAN * this.dist); }
+  get following() { return this.followId; }
+
+  private launch(x: number, y: number, dist: number, lift: number | null = null) {
     const d = Math.hypot(x - this.x, y - this.y);
-    if (d > 700 || reduced()) { this.x = x; this.y = y; this.zoom = this.goalZoom = zoom; this.flight = null; return; }
-    this.flight = { x0: this.x, y0: this.y, x1: x, y1: y, z0: this.zoom, z1: zoom, t: 0, dur: Math.min(2.6, 0.7 + d / 130) };
-    this.goalZoom = zoom;
+    this.goalDist = dist;
+    if (d > 700 || reduced()) { this.x = x; this.y = y; this.dist = dist; if (lift !== null) this.lift = lift; this.flight = null; return; }
+    this.flight = { x0: this.x, y0: this.y, l0: this.lift, x1: x, y1: y, l1: lift, d0: this.dist, d1: dist, t: 0, dur: Math.min(2.8, 0.8 + d / 130) };
   }
-  follow(id: string, at: { x: number; y: number }, zoom = Math.max(this.goalZoom, 38)) {
+  private release() { this.tour = false; this.flight = null; if (this.followId) { this.followId = null; this.onFollow(null); } }
+  private leaveSite() { this.choose(null); this.site = null; this.studio = this.spin = this.fence.visible = false; }
+
+  flyTo(x: number, y: number) { this.leaveSite(); this.release(); this.goalPitch = 0.78; this.launch(x, y, 46); }
+  follow(id: string, at: { x: number; y: number }) {
+    this.leaveSite();
     this.tour = false;
-    this.launch(at.x, at.y, zoom);
+    this.goalPitch = 0.86;
+    this.launch(at.x, at.y, this.w < this.h ? 38 : 30);
     this.followId = id;
     this.onFollow(id);
   }
-  spectate() {
-    this.followId = null;
-    this.tour = true;
-    this.tourUntil = 0;
-    this.goalZoom = 34;
+  spectate() { this.leaveSite(); this.followId = null; this.tour = true; this.tourUntil = 0; }
+  /** Circle around a creation. In the studio you hold the camera; on a visit it turns slowly by itself. */
+  visit(p: PlotInfo, studio = false) {
+    this.release();
+    this.choose(null);
+    this.site = p;
+    this.studio = this.fence.visible = studio;
+    this.spin = !studio && !reduced();
+    this.fence.position.set(p.cx * CHUNK + CHUNK / 2, heightOf(p.ground), p.cy * CHUNK + CHUNK / 2);
+    this.goalPitch = 0.36;
+    // Creations face +z, so arrive from there; take the short way round
+    const front = -0.55;
+    this.goalYaw = front + Math.round((this.yaw - front) / (2 * Math.PI)) * 2 * Math.PI;
+    const v = this.plots.get(p.id);
+    const tall = v?.height ?? 24;
+    this.launch(p.cx * CHUNK + CHUNK / 2, p.cy * CHUNK + CHUNK / 2, this.fit(), heightOf(p.ground) + clamp(tall * UNIT * 0.4, 4, 15));
   }
-  get following() { return this.followId; }
+  private fit = () => (this.w / this.h < 0.8 ? 112 : 70);
   setMine(id: string | null) { this.mineId = id; for (const a of this.actors.values()) this.dress(a); }
-  zoomBy(f: number) { this.goalZoom = this.limit(this.goalZoom * f); }
-  private release() { this.tour = false; this.flight = null; if (this.followId) { this.followId = null; this.onFollow(null); } }
-  private limit = (z: number) => Math.min(110, Math.max(this.w / MAX_VIEW_TILES, this.h / MAX_VIEW_TILES, 4, z));
+  zoomBy(f: number) { this.goalDist = clamp(this.goalDist / f, 9, 150); }
+
+  // ── Arranging parts by hand ───────────────────────────────
+
+  private get plotHere() { return this.site ? this.plots.get(this.site.id) ?? null : null; }
+  get part(): PartView | null { return this.chosen ? this.plotHere?.parts.get(this.chosen) ?? null : null; }
+  choose(name: string | null) {
+    this.part?.glow(false);
+    this.chosen = name;
+    const p = this.part;
+    if (p) { p.glow(true); this.gizmo.attach(p.group); } else { this.chosen = null; this.gizmo.detach(); }
+    this.onPart(this.chosen);
+  }
+  setTool(t: Tool) { this.gizmo.setMode(t); this.gizmo.setSpace(t === 'translate' ? 'world' : 'local'); }
 
   // ── Input ─────────────────────────────────────────────────
 
   private listen() {
     const { host } = this;
     const on = { signal: this.abort.signal };
+    host.addEventListener('contextmenu', (e) => e.preventDefault(), on);
     host.addEventListener('pointerdown', (e) => {
+      if (this.gizmo.dragging) { const v = this.plotHere; if (v) v.hold = true; return; }
       host.setPointerCapture(e.pointerId);
       this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      if (this.pointers.size === 1) this.moved = 0;
+      if (this.pointers.size === 1) { this.moved = 0; this.button = e.button; } else this.moved = 99;
       this.vx = this.vy = 0;
     }, on);
     host.addEventListener('pointermove', (e) => {
@@ -180,38 +253,36 @@ export class WorldView {
       this.moved += Math.abs(dx) + Math.abs(dy);
       if (this.moved < 6) return;
       if (this.pointers.size === 1) {
-        this.release();
-        this.x -= dx / this.zoom;
-        this.y -= dy / this.zoom;
-        const dt = Math.max(8, e.timeStamp - this.lastMoveAt) / 1000;
-        this.vx = -dx / this.zoom / dt;
-        this.vy = -dy / this.zoom / dt;
-        this.lastMoveAt = e.timeStamp;
+        if (this.site ? this.button !== 2 : this.button === 2 || e.shiftKey) this.turn(dx, dy);
+        else this.pan(dx, dy, e.timeStamp);
       } else if (this.pointers.size === 2) {
         const after = [...this.pointers.values()];
         const span = (q: { x: number; y: number }[]) => Math.hypot(q[0].x - q[1].x, q[0].y - q[1].y);
-        this.zoomAt((after[0].x + after[1].x) / 2, (after[0].y + after[1].y) / 2, this.limit(this.zoom * (span(after) / Math.max(1, span(before)))));
-        this.x -= dx / 2 / this.zoom;
-        this.y -= dy / 2 / this.zoom;
-        if (!this.followId) this.release();
+        const angle = (q: { x: number; y: number }[]) => Math.atan2(q[1].y - q[0].y, q[1].x - q[0].x);
+        this.zoomBy(span(after) / Math.max(1, span(before)));
+        this.dist = this.goalDist;
+        let twist = angle(after) - angle(before);
+        if (twist > Math.PI) twist -= 2 * Math.PI;
+        if (twist < -Math.PI) twist += 2 * Math.PI;
+        this.goalYaw = this.yaw += twist;
+        if (this.site) this.pan(dx / 2, dy / 2, e.timeStamp);
+        else this.goalPitch = clamp(this.goalPitch + dy * 0.002, 0.16, 1.45);
       }
     }, on);
     const up = (e: PointerEvent) => {
       if (!this.pointers.delete(e.pointerId)) return;
-      if (e.type === 'pointerup' && this.moved < 6 && !this.pointers.size) this.tap(e.clientX, e.clientY);
+      if (e.type === 'pointerup' && this.moved < 6 && !this.pointers.size) this.tap(e.clientX, e.clientY, e.button);
       if (e.timeStamp - this.lastMoveAt > 70) this.vx = this.vy = 0;
     };
     host.addEventListener('pointerup', up, on);
     host.addEventListener('pointercancel', up, on);
+    host.addEventListener('dblclick', (e) => { if (!this.site) { const g = this.groundUnder(e.clientX, e.clientY); if (g) this.flyTo(g.x, g.y); } }, on);
     host.addEventListener('wheel', (e) => {
       e.preventDefault();
-      this.tour = false;
+      this.zoomBy(Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0014)));
       this.flight = null;
-      const z = this.limit(this.zoom * Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0016)));
-      if (this.followId) this.goalZoom = z;
-      else this.zoomAt(e.clientX, e.clientY, z);
     }, { ...on, passive: false });
-    const typing = (e: KeyboardEvent) => (e.target as HTMLElement).closest?.('input, textarea, select, button, [role=dialog]');
+    const typing = (e: KeyboardEvent) => (e.target as HTMLElement).closest?.('input, textarea, select, [role=dialog]');
     addEventListener('keydown', (e) => {
       if (typing(e) || e.metaKey || e.ctrlKey) return;
       if (e.key === '+' || e.key === '=') this.zoomBy(1.25);
@@ -222,57 +293,118 @@ export class WorldView {
     addEventListener('blur', () => this.keys.clear(), on);
   }
 
-  private zoomAt(cx: number, cy: number, z: number) {
-    const r = this.host.getBoundingClientRect();
-    const ox = cx - r.left - this.w / 2;
-    const oy = cy - r.top - this.h / 2;
-    this.x += ox / this.zoom - ox / z;
-    this.y += oy / this.zoom - oy / z;
-    this.zoom = this.goalZoom = z;
+  private turn(dx: number, dy: number) {
+    this.spin = false;
+    this.goalYaw -= dx * 0.0058;
+    this.goalPitch = clamp(this.goalPitch + dy * 0.005, 0.06, 1.5);
+  }
+  private pan(dx: number, dy: number, at: number) {
+    if (!this.site) this.release();
+    this.spin = false;
+    this.flight = null;
+    const k = (2 * TAN * this.dist) / this.h;
+    const [sx, sy] = [dx * k, (dy * k) / Math.max(0.45, Math.sin(this.pitch))];
+    const [c, s] = [Math.cos(this.yaw), Math.sin(this.yaw)];
+    let mx = -(sx * c) - sy * s;
+    let my = sx * s - sy * c;
+    if (this.site) {
+      // Stay with the creation, but allow looking up and around it
+      this.lift = clamp(this.lift + dy * k, 1, heightOf(this.site.ground) + 60);
+      mx = -(sx * c); my = sx * s;
+      this.x = clamp(this.x + mx, this.site.cx * CHUNK, (this.site.cx + 1) * CHUNK);
+      this.y = clamp(this.y + my, this.site.cy * CHUNK, (this.site.cy + 1) * CHUNK);
+      return;
+    }
+    this.x += mx;
+    this.y += my;
+    const dt = Math.max(8, at - this.lastMoveAt) / 1000;
+    this.vx = clamp(mx / dt, -160, 160);
+    this.vy = clamp(my / dt, -160, 160);
+    this.lastMoveAt = at;
   }
 
-  private tap(cx: number, cy: number) {
+  private rayAt(cx: number, cy: number) {
     const r = this.host.getBoundingClientRect();
-    const x = this.x + (cx - r.left - this.w / 2) / this.zoom;
-    const y = this.y + (cy - r.top - this.h / 2) / this.zoom;
-    const reach = Math.max(1.3, 24 / this.zoom);
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(new THREE.Vector2(((cx - r.left) / this.w) * 2 - 1, 1 - ((cy - r.top) / this.h) * 2), this.camera);
+    return ray;
+  }
+
+  private tap(cx: number, cy: number, button: number) {
+    if (button === 1) return;
+    if (this.studio) { const plot = this.plotHere; if (plot && !this.gizmo.axis) this.choose(plot.pick(this.rayAt(cx, cy))?.name ?? null); return; }
+    const r = this.host.getBoundingClientRect();
+    const [px, py] = [cx - r.left, cy - r.top];
     let hit: Actor | null = null;
-    let best = reach;
+    let best = Math.max(26, this.zoom * 1.3);
     for (const a of this.actors.values()) {
-      const d = Math.hypot(a.x + 0.5 - x, a.y - 0.4 - y);
+      const s = this.project(a.x + 0.5, a.h + 1, a.y + 0.5);
+      const d = s ? Math.hypot(s.x - px, s.y - py) : Infinity;
       if (d < best) { best = d; hit = a; }
     }
     this.onSelect(hit?.view ?? null);
-    const tx = Math.floor(x);
-    const ty = Math.floor(y);
-    const t = hit ? null : this.store.describe(tx, ty);
-    this.onTile(t && { x: tx, y: ty, name: t.name, color: t.color, invented: t.invented, owner: t.owner?.name, structure: t.structure });
+    if (hit) return this.onTile(null);
+    const ray = this.rayAt(cx, cy);
+    for (const v of this.plots.values()) if (v.pick(ray)) { this.onTile(null); return this.onPlotTap(v.info); }
+    const g = this.groundUnder(cx, cy);
+    if (!g) return this.onTile(null);
+    const [tx, ty] = [Math.floor(g.x), Math.floor(g.y)];
+    const site = this.store.tile(tx, ty)?.chunk.plot;
+    if (site && inPlot(mod(tx, CHUNK), mod(ty, CHUNK))) { this.onTile(null); return this.onPlotTap(site); }
+    const info = this.store.describe(tx, ty);
+    this.onTile(info && { x: tx, y: ty, name: info.name, color: info.color, invented: info.invented, owner: info.owner?.name, structure: info.structure });
+  }
+  /** March along the line of sight until it dips below the ground. */
+  private groundUnder(cx: number, cy: number) {
+    const { ray } = this.rayAt(cx, cy);
+    const p = new THREE.Vector3();
+    for (let t = 1; t < 420; t += Math.max(0.3, t * 0.006)) {
+      ray.at(t, p);
+      const h = groundAt(this.store, p.x, p.z);
+      if (h !== null && p.y <= Math.max(h, SURFACE)) return { x: p.x, y: p.z };
+    }
+    return null;
   }
 
-  // ── Live creatures ────────────────────────────────────────
+  // ── Creatures ─────────────────────────────────────────────
 
   private onCreatures = (list: CreatureView[]) => {
     const now = performance.now();
     for (const v of list) {
       const a = this.actors.get(v.id);
-      if (a) {
-        a.view = v;
-        a.seen = now;
-        if (Math.hypot(v.x - a.x, v.y - a.y) > 12) { a.x = v.x; a.y = v.y; }
-      } else if (this.scene) this.spawn(v);
+      if (!a) { this.spawn(v); continue; }
+      a.view = v;
+      a.seen = now;
+      if (Math.hypot(v.x - a.x, v.y - a.y) > 12) { a.x = v.x; a.y = v.y; }
     }
   };
-
+  private skin(v: CreatureView, closed: boolean) {
+    const key = `${v.preset}-${v.colorVariant}-${+closed}`;
+    let m = this.skins.get(key);
+    if (!m) {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 256;
+      drawCreature(canvas, v.preset, v.colorVariant, closed);
+      const map = new THREE.CanvasTexture(canvas);
+      map.colorSpace = THREE.SRGBColorSpace;
+      map.anisotropy = 4;
+      m = new THREE.MeshBasicMaterial({ map, alphaTest: 0.5, side: THREE.DoubleSide });
+      this.skins.set(key, m);
+    }
+    return m;
+  }
   private spawn(v: CreatureView) {
-    const s = this.scene!;
     const label = document.createElement('div');
     label.className = 'tag';
     this.labels.append(label);
+    const mesh = new THREE.Mesh(this.card, this.skin(v, false));
+    const shadow = new THREE.Mesh(this.card, this.blob);
+    shadow.rotation.x = -Math.PI / 2;
+    shadow.renderOrder = 1;
+    this.scene.add(mesh, shadow);
     const a: Actor = {
-      view: v, x: v.x, y: v.y, seen: performance.now(), hop: Math.random() * 6, speed: 0, facing: 1, blinkAt: 1 + Math.random() * 4,
-      shadow: s.add.image(0, 0, 'soft').setTint(0x1a1440).setAlpha(0.38),
-      body: s.add.image(0, 0, this.skin(v, false)).setOrigin(0.5, 0.93),
-      label, bubble: null, bubbleUntil: 0,
+      view: v, x: v.x, y: v.y, h: this.floor(v.x, v.y), seen: performance.now(), hop: Math.random() * 6, speed: 0, facing: 1, blinkAt: 1 + Math.random() * 4,
+      mesh, shadow, hidden: false, checkAt: 0, label, bubble: null, bubbleUntil: 0,
     };
     this.actors.set(v.id, a);
     this.dress(a);
@@ -280,29 +412,14 @@ export class WorldView {
   private dress(a: Actor) {
     a.label.textContent = a.view.name;
     a.label.classList.toggle('mine', a.view.id === this.mineId);
-    a.label.classList.toggle('wild', a.view.isWild);
     a.label.style.setProperty('--c', css(a.view.color));
   }
   private drop(a: Actor) {
-    a.shadow.destroy();
-    a.body.destroy();
+    this.scene.remove(a.mesh, a.shadow);
     a.label.remove();
     a.bubble?.remove();
     this.actors.delete(a.view.id);
   }
-
-  private skin(v: CreatureView, closed: boolean) {
-    const key = `c-${v.preset}-${v.colorVariant}-${closed ? 1 : 0}`;
-    const { textures } = this.scene!;
-    if (!textures.exists(key)) {
-      const canvas = document.createElement('canvas');
-      canvas.width = canvas.height = 256;
-      drawCreature(canvas, v.preset, v.colorVariant, closed);
-      textures.addCanvas(key, canvas);
-    }
-    return key;
-  }
-
   private onSay = ({ id, text }: { id: string; text: string }) => {
     const a = this.actors.get(id);
     if (!a) return;
@@ -314,323 +431,393 @@ export class WorldView {
     a.bubbleUntil = performance.now() + 3200 + text.length * 45;
   };
   private onFight = ({ x, y }: { x: number; y: number }) => {
-    for (let i = 0; i < 6; i++) setTimeout(() => this.burst(x + 0.5, y, 14, i % 2 ? 0xffd23f : 0xff6b5e), i * 380);
+    for (let i = 0; i < 6; i++) setTimeout(() => this.burst(x + 0.5, y, 12, i % 2 ? 0xffd23f : 0xff6b5e), i * 380);
   };
-  private burst(x: number, y: number, count: number, tint: number) {
-    if (!this.sparks || this.zoom < 9 || reduced()) return;
-    this.sparks.setParticleTint(tint);
-    this.sparks.emitParticleAt(x * U, y * U, count);
-  }
-
-  // ── Setup and layout ──────────────────────────────────────
-
-  private setup() {
-    const s = this.scene!;
-    // Phaser's additive blend scales by destination alpha, which draws boxes on a transparent canvas
-    const { gl, blendModes } = this.game.renderer as Phaser.Renderer.WebGL.WebGLRenderer;
-    blendModes[Phaser.BlendModes.ADD].func = [gl.ONE, gl.ONE];
-    const { canvas, frames } = paintAtlas();
-    const atlas = s.textures.addCanvas('atlas', canvas)!;
-    for (const [name, [x, y]] of Object.entries(frames)) atlas.add(name, 0, x, y, CELL, CELL);
-    const soft = document.createElement('canvas');
-    soft.width = soft.height = 64;
-    const c = soft.getContext('2d')!;
-    const g = c.createRadialGradient(32, 32, 0, 32, 32, 32);
-    g.addColorStop(0, '#fff'); g.addColorStop(0.45, 'rgba(255,255,255,.55)'); g.addColorStop(1, 'rgba(255,255,255,0)');
-    c.fillStyle = g;
-    c.fillRect(0, 0, 64, 64);
-    s.textures.addCanvas('soft', soft);
-    this.sparks = s.add.particles(0, 0, 'soft', {
-      emitting: false, lifespan: 750, speed: { min: 20, max: 130 }, angle: { min: 200, max: 340 }, gravityY: 170,
-      scale: { start: 0.34, end: 0 }, alpha: { start: 1, end: 0.2 },
-    }).setDepth(1e9);
-    this.flies = s.add.particles(0, 0, 'soft', {
-      emitting: false, lifespan: 5200, speed: { min: 6, max: 22 }, angle: { min: 0, max: 360 }, blendMode: 'ADD', tint: 0xd8ff7a,
-      scale: { start: 0.22, end: 0.1 }, alpha: { onEmit: () => 0, onUpdate: (_p: unknown, _k: string, t: number) => Math.sin(t * Math.PI) * (0.55 + 0.45 * Math.sin(t * 26)) },
-    }).setDepth(1e9);
-    this.resize();
-  }
-
-  private resize() {
-    this.w = Math.max(1, this.host.clientWidth);
-    this.h = Math.max(1, this.host.clientHeight);
-    this.dpr = Math.min(devicePixelRatio || 1, 2);
-    this.ground.canvas.width = Math.round(this.w * this.dpr * this.quality);
-    this.ground.canvas.height = Math.round(this.h * this.dpr * this.quality);
-    if (this.scene) {
-      this.game.scale.resize(Math.round(this.w * this.dpr), Math.round(this.h * this.dpr));
-      this.game.canvas.style.width = this.game.canvas.style.height = '100%';
+  private burst(x: number, y: number, n: number, color: number) {
+    if (reduced() || Math.hypot(x - this.x, y - this.y) > 90) return;
+    const h = this.floor(x - 0.5, y - 0.5);
+    for (let i = 0; i < n && this.bits.length < 160; i++) {
+      this.bits.push({ p: new THREE.Vector3(x, h + 0.3, y), v: new THREE.Vector3((Math.random() - 0.5) * 5, 3 + Math.random() * 4, (Math.random() - 0.5) * 5), life: 0.9 + Math.random() * 0.4, c: new THREE.Color(color) });
     }
-    this.goalZoom = this.limit(this.goalZoom);
-    this.zoom = this.limit(this.zoom);
-    this.windowKey = '';
+  }
+  /** Height a creature stands (or swims) at */
+  private floor(x: number, y: number) {
+    const h = groundAt(this.store, x + 0.5, y + 0.5) ?? 1;
+    return h < -0.3 ? SURFACE - 0.7 : h;
   }
 
-  private lastTick = 0;
-  private judge() {
-    const now = performance.now();
-    const ms = now - this.lastTick;
-    this.lastTick = now;
-    if (ms > 1000) { this.judged = now + 3000; return; } // tab was in the background
-    this.pace += (ms - this.pace) * 0.04;
-    if (now < this.judged || this.quality <= 0.5) return;
-    this.judged = now + 3000;
-    if (this.pace > 27) { this.quality -= 0.25; this.resize(); }
+  // ── Landscape ─────────────────────────────────────────────
+
+  private touch(c: Chunk, neighbours = false) {
+    this.dirty.add(`${c.cx},${c.cy}`);
+    if (neighbours) for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) if (this.lands.has(`${c.cx + dx},${c.cy + dy}`)) this.dirty.add(`${c.cx + dx},${c.cy + dy}`);
+  }
+  private rebuild(key: string) {
+    this.dirty.delete(key);
+    const c = this.store.chunks.get(key);
+    if (!c || !this.near(c.cx, c.cy)) return;
+    const old = this.lands.get(key);
+    const g = meshChunk(this.store, c);
+    const place = (geo: THREE.BufferGeometry | null, mat: THREE.Material, had?: THREE.Mesh) => {
+      had?.geometry.dispose();
+      if (!geo) { had?.removeFromParent(); return undefined; }
+      const m = had ?? new THREE.Mesh(geo, mat);
+      m.geometry = geo;
+      m.position.set(c.cx * CHUNK, 0, c.cy * CHUNK);
+      m.receiveShadow = mat !== this.seaMat;
+      m.castShadow = mat !== this.seaMat;
+      if (!had) this.scene.add(m);
+      return m;
+    };
+    this.lands.set(key, { land: place(g.land, this.landMat, old?.land), sea: place(g.sea, this.seaMat, old?.sea), of: c });
+    this.plant(key, c);
+    this.build(key, c);
+    if (c.plot && !this.plots.has(c.plot.id)) {
+      const v = new PlotView(c.plot);
+      v.onChange = () => { if (this.site?.id === v.info.id && this.chosen) this.choose(v.parts.has(this.chosen) ? this.chosen : null); };
+      this.plots.set(c.plot.id, v);
+      this.scene.add(v.group);
+      const tag = document.createElement('div');
+      tag.className = 'plot-tag';
+      this.labels.append(tag);
+      this.plotTags.set(c.plot.id, tag);
+    }
+    if (c.plot) void this.plots.get(c.plot.id)!.sync(c.plot);
+  }
+
+  private plant(key: string, c: Chunk) {
+    const out: { model: string; m: THREE.Matrix4; c: THREE.Color }[] = [];
+    const built = new Set(c.structures.flatMap((s) => [-2, -1, 0, 1, 2].flatMap((dy) => [-2, -1, 0, 1, 2].map((dx) => `${s.x + dx},${s.y + dy}`))));
+    const spin = new THREE.Quaternion();
+    const axis = new THREE.Vector3(0, 1, 0);
+    for (let i = 0; i < CHUNK * CHUNK; i++) {
+      const flora = FLORA[TERRAIN[ChunkStore.typeOf(c, i)].id];
+      if (!flora) continue;
+      const [mx, my] = [i % CHUNK, Math.floor(i / CHUNK)];
+      const [x, y] = [c.cx * CHUNK + mx, c.cy * CHUNK + my];
+      if (c.plot && mx >= INSET - 2 && my >= INSET - 2 && mx < CHUNK - INSET + 2 && my < CHUNK - INSET + 2) continue;
+      let roll = hash(x, y, 1);
+      for (const [model, chance, size] of flora) {
+        if (roll >= chance) { roll -= chance; continue; }
+        if (built.has(`${x},${y}`) || !this.kit!.has(model)) break;
+        const [px, py] = [x + 0.15 + hash(x, y, 2) * 0.7, y + 0.15 + hash(x, y, 3) * 0.7];
+        const h = groundAt(this.store, px, py)!;
+        if (h < 0.1) break;
+        const s = size * (0.75 + hash(x, y, 4) * 0.55);
+        const m = new THREE.Matrix4().compose(new THREE.Vector3(px, h - 0.06, py), spin.setFromAxisAngle(axis, hash(x, y, 5) * 6.283), new THREE.Vector3(s, s * (0.9 + hash(x, y, 7) * 0.25), s));
+        const biome = c.overrides.get(i)?.b;
+        const own = biome ? this.store.biomes.get(biome)?.color : undefined;
+        const shade = 0.82 + hash(x, y, 6) * 0.3;
+        const color = new THREE.Color(shade, shade, shade * 0.96);
+        if (own !== undefined) color.lerp(new THREE.Color(own), 0.4);
+        out.push({ model, m, c: color });
+        break;
+      }
+    }
+    this.plants.set(key, out);
+    this.floraDirty = true;
+  }
+
+  private build(key: string, c: Chunk) {
+    for (const o of this.buildings.children.filter((o) => o.name === key)) this.buildings.remove(o);
+    for (const s of c.structures) {
+      const pieces = this.kit!.get(s.type) ?? this.kit!.get('statue')!;
+      const color = this.store.owners.get(s.ownerId)?.color ?? 0xff6b5e;
+      const g = new THREE.Group();
+      g.name = key;
+      for (const p of pieces) {
+        let m: THREE.Material = p.material;
+        if (p.team) {
+          const k = `${color}`;
+          m = this.teams.get(k) ?? surface({ ...lookOf(p.material), pattern: 'shingle', color: new THREE.Color(color), rough: 0.75, metal: 0, alpha: 1, glow: 0 });
+          this.teams.set(k, m);
+        }
+        const mesh = new THREE.Mesh(p.geometry, m);
+        mesh.castShadow = mesh.receiveShadow = true;
+        g.add(mesh);
+      }
+      const [x, y] = [s.x + 0.5, s.y + 0.5];
+      g.position.set(x, Math.max(SURFACE, groundAt(this.store, x, y) ?? 1) - 0.08, y);
+      g.rotation.y = (hash(s.x, s.y, 9) - 0.5) * 1.2;
+      this.buildings.add(g);
+    }
+  }
+
+  /** One draw call per kind of plant, however many there are. */
+  private gatherFlora() {
+    this.floraDirty = false;
+    const per = new Map<string, { m: THREE.Matrix4; c: THREE.Color }[]>();
+    for (const [key, list] of this.plants) {
+      const [cx, cy] = key.split(',').map(Number);
+      const far = Math.max(Math.abs(cx - chunkOf(this.x)), Math.abs(cy - chunkOf(this.y))) > 1;
+      for (const p of list) {
+        // Flowers are invisible from afar
+        if (far && (p.model === 'flower' || p.model === 'reeds' || p.model === 'mushroom' || p.model === 'bush' || p.model === 'rock')) continue;
+        if (!per.has(p.model)) per.set(p.model, []);
+        per.get(p.model)!.push(p);
+      }
+    }
+    for (const [name, meshes] of this.flora) if (!per.has(name)) for (const m of meshes) m.count = 0;
+    for (const [name, list] of per) {
+      let meshes = this.flora.get(name);
+      if (!meshes || meshes[0].instanceMatrix.count < list.length) {
+        for (const m of meshes ?? []) { m.removeFromParent(); m.dispose(); }
+        meshes = this.kit!.get(name)!.map((p) => {
+          const m = new THREE.InstancedMesh(p.geometry, p.material, Math.ceil(list.length * 1.4) + 32);
+          m.castShadow = name !== 'flower' && name !== 'reeds';
+          m.receiveShadow = true;
+          m.frustumCulled = false;
+          this.scene.add(m);
+          return m;
+        });
+        this.flora.set(name, meshes);
+      }
+      for (const mesh of meshes) {
+        list.forEach((p, i) => { mesh.setMatrixAt(i, p.m); mesh.setColorAt(i, p.c); });
+        mesh.count = list.length;
+        mesh.instanceMatrix.needsUpdate = true;
+        if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      }
+    }
+  }
+
+  private radius = 2;
+  private near = (cx: number, cy: number) => Math.max(Math.abs(cx - chunkOf(this.x)), Math.abs(cy - chunkOf(this.y))) <= this.radius;
+
+  private floraNext = 0;
+  private landscape(ms: number) {
+    this.radius = this.dist > 95 && this.quality > 0.6 ? 3 : 2;
+    const [cx, cy] = [chunkOf(this.x), chunkOf(this.y)];
+    const box = { x0: cx - this.radius, y0: cy - this.radius, x1: cx + this.radius, y1: cy + this.radius };
+    this.store.look(box);
+    const key = `${cx},${cy},${this.radius}`;
+    if (key !== this.floraAt) {
+      this.floraAt = key;
+      this.floraDirty = true;
+      for (const [k, l] of this.lands) {
+        if (this.near(l.of.cx, l.of.cy)) continue;
+        for (const m of [l.land, l.sea]) { m?.geometry.dispose(); m?.removeFromParent(); }
+        this.lands.delete(k);
+        this.plants.delete(k);
+        for (const o of this.buildings.children.filter((o) => o.name === k)) this.buildings.remove(o);
+        const id = l.of.plot?.id;
+        if (id) { this.plots.get(id)?.dispose(); this.plots.delete(id); this.plotTags.get(id)?.remove(); this.plotTags.delete(id); }
+      }
+      for (const [k, c] of this.store.chunks) if (this.near(c.cx, c.cy) && !this.lands.has(k)) this.dirty.add(k);
+    }
+    // Nearest first, and only a few milliseconds per frame
+    if (this.dirty.size && this.kit) {
+      const start = performance.now();
+      const order = [...this.dirty].map((k) => { const [a, b] = k.split(',').map(Number); return { k, d: Math.hypot(a - cx, b - cy) }; }).sort((a, b) => a.d - b.d);
+      for (const { k } of order) { this.rebuild(k); if (performance.now() - start > Math.max(9, Math.min(60, ms * 0.3))) break; }
+    }
+    // While land is still coming in, plants follow in batches
+    if (this.floraDirty && this.kit && (!this.dirty.size || performance.now() > this.floraNext)) { this.floraNext = performance.now() + 900; this.gatherFlora(); }
+    if (performance.now() - this.asked > 8000) { this.asked = performance.now(); socket.volatile.emit('view', box); }
   }
 
   // ── Frame ─────────────────────────────────────────────────
 
-  private frame(dt: number) {
-    if (!this.sparks) return;
+  private resize() {
+    this.w = Math.max(1, this.host.clientWidth);
+    this.h = Math.max(1, this.host.clientHeight);
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2) * this.quality);
+    this.renderer.setSize(this.w, this.h);
+    this.camera.aspect = this.w / this.h;
+    this.camera.updateProjectionMatrix();
+  }
+  /** Step down in quality on devices that can't keep up: fewer pixels first, then no shadows. */
+  private judge(ms: number, now: number) {
+    if (ms > 1000) { this.judged = now + 3000; return; }
+    this.pace += (ms - this.pace) * 0.04;
+    if (now < this.judged || this.quality <= 0.5) return;
+    this.judged = now + 3500;
+    if (this.pace < 29) return;
+    this.quality -= 0.25;
+    if (this.quality <= 0.5) this.sky.sun.castShadow = false;
+    this.resize();
+  }
+
+  private frame = () => {
+    this.raf = requestAnimationFrame(this.frame);
+    const now = performance.now();
+    const ms = now - this.last;
+    this.last = now;
+    this.judge(ms, now);
+    const dt = Math.min(ms, 250) / 1000;
     this.steer(dt);
-    const halfW = this.w / 2 / this.zoom;
-    const halfH = this.h / 2 / this.zoom;
-    // Never less than the minimap shows
-    const bw = Math.max(halfW + 4, 122);
-    const bh = Math.max(halfH + 6, 122);
-    const box = { x0: chunkOf(this.x - bw), y0: chunkOf(this.y - bh), x1: chunkOf(this.x + bw), y1: chunkOf(this.y + bh) };
-    this.store.look(box);
-    const key = `${box.x0},${box.y0},${box.x1},${box.y1}`;
-    if (key !== this.lastBox) { this.lastBox = key; this.ground.sync(box.x0, box.y0, box.x1, box.y1); }
-
-    const light = daylight();
-    this.ground.draw(this.x, this.y, this.zoom * this.dpr * this.quality, light);
-    const cam = this.scene!.cameras.main;
-    cam.setZoom((this.zoom * this.dpr) / U);
-    cam.centerOn(this.x * U, this.y * U);
-    this.scenery(halfW, halfH, light);
-    this.animate(dt, halfW, halfH, light);
-    if (light.night > 0.4 && this.zoom > 14 && Math.random() < dt * 9 && !reduced()) {
-      this.flies.emitParticleAt((this.x + (Math.random() * 2 - 1) * halfW) * U, (this.y + (Math.random() * 2 - 1) * halfH) * U, 1);
-    }
-    // Rejoin rooms now and then, which also drops creatures that quietly left
-    if (performance.now() - this.asked > 8000) {
-      this.asked = performance.now();
-      socket.volatile.emit('view', box);
-    }
-  }
-
-  private uploadIfVisible(c: Chunk) {
-    const [x0, y0, x1, y1] = this.lastBox.split(',').map(Number);
-    if (c.cx >= x0 && c.cx <= x1 && c.cy >= y0 && c.cy <= y1) this.ground.upload(c);
-  }
+    this.landscape(ms);
+    for (const p of this.plots.values()) p.update(dt);
+    const target = new THREE.Vector3(this.x, this.lift, this.y);
+    this.camera.position.set(
+      this.x + Math.sin(this.yaw) * Math.cos(this.pitch) * this.dist,
+      this.lift + Math.sin(this.pitch) * this.dist,
+      this.y + Math.cos(this.yaw) * Math.cos(this.pitch) * this.dist,
+    );
+    const under = groundAt(this.store, this.camera.position.x, this.camera.position.z);
+    this.camera.position.y = Math.max(this.camera.position.y, Math.max(under ?? 0, 0) + 1.2);
+    this.camera.lookAt(target);
+    // On wide screens the landing text covers the left, so look a little past the subject
+    if (this.tour && this.w > 860) this.camera.setViewOffset(this.w, this.h, -this.w * 0.2, 0, this.w, this.h);
+    // In the studio, centre the creation in the space beside the panel (or above it on a phone)
+    else if (this.studio) this.camera.setViewOffset(this.w, this.h, this.w > 860 ? -183 : 0, this.w > 860 ? 24 : this.h * 0.2, this.w, this.h);
+    else this.camera.clearViewOffset();
+    this.camera.updateMatrixWorld();
+    this.sky.update(target, this.dist, now / 1000);
+    this.creatures(dt, now);
+    this.particles(dt);
+    this.renderer.render(this.scene, this.camera);
+  };
 
   private steer(dt: number) {
-    if (this.tour && performance.now() > this.tourUntil && this.actors.size) {
+    const now = performance.now();
+    if (this.tour && now > this.tourUntil && this.lands.size) {
+      this.tourUntil = now + 15_000;
+      // Alternate between creations and the creatures walking about
+      const sites = [...this.plots.values()].filter((p) => p.info.version > 1);
       const list = [...this.actors.values()];
-      const next = list[Math.floor(Math.random() * list.length)];
-      this.followId = next.view.id;
-      this.launch(next.x, next.y, this.goalZoom);
-      this.tourUntil = performance.now() + 16_000;
+      const p = sites[Math.floor(Math.random() * sites.length)];
+      const a = list[Math.floor(Math.random() * list.length)];
+      if (p && (!a || Math.random() < 0.7)) {
+        this.followId = null;
+        this.goalPitch = 0.4;
+        this.launch(p.info.cx * CHUNK + 32, p.info.cy * CHUNK + 32, 74, heightOf(p.info.ground) + 9);
+      } else if (a) { this.followId = a.view.id; this.goalPitch = 0.55; this.launch(a.x, a.y, 34); } else this.tourUntil = now + 500;
     }
+    if (this.tour || this.spin) this.goalYaw += dt * (this.spin ? 0.11 : 0.06);
+    const k = 1 - Math.exp(-dt * 7);
+    this.yaw += (this.goalYaw - this.yaw) * (this.pointers.size ? 1 - Math.exp(-dt * 22) : this.flight ? 1 - Math.exp(-dt * 2) : k);
+    this.pitch += (this.goalPitch - this.pitch) * (this.pointers.size ? 1 - Math.exp(-dt * 22) : this.flight ? 1 - Math.exp(-dt * 2.4) : k);
+    const target = this.followId ? this.actors.get(this.followId) : undefined;
+    const groundHere = Math.max(0, groundAt(this.store, this.x, this.y) ?? this.lift);
     if (this.flight) {
       const f = this.flight;
       f.t = Math.min(1, f.t + dt / f.dur);
-      const target = this.followId && this.actors.get(this.followId);
-      if (target) { f.x1 = target.x + 0.5 - this.shift(); f.y1 = target.y; }
+      if (target) { f.x1 = target.x + 0.5; f.y1 = target.y + 0.5; }
       const e = f.t < 0.5 ? 4 * f.t ** 3 : 1 - (-2 * f.t + 2) ** 3 / 2;
       this.x = f.x0 + (f.x1 - f.x0) * e;
       this.y = f.y0 + (f.y1 - f.y0) * e;
-      const dip = Math.min(0.55, Math.hypot(f.x1 - f.x0, f.y1 - f.y0) / 260);
-      this.zoom = this.limit((f.z0 + (f.z1 - f.z0) * e) * (1 - dip * Math.sin(Math.PI * e)));
+      this.lift = f.l0 + ((f.l1 ?? groundHere + 1) - f.l0) * e;
+      this.dist = (f.d0 + (f.d1 - f.d0) * e) * (1 + Math.min(0.7, Math.hypot(f.x1 - f.x0, f.y1 - f.y0) / 260) * Math.sin(Math.PI * e));
       if (f.t === 1) this.flight = null;
       return;
     }
-    const target = this.followId && this.actors.get(this.followId);
     if (target) {
-      const k = 1 - Math.exp(-dt * (this.tour ? 1.6 : 3));
-      this.x += (target.x + 0.5 - this.shift() - this.x) * k;
-      this.y += (target.y - this.y) * k;
+      const s = 1 - Math.exp(-dt * (this.tour ? 1.6 : 3));
+      this.x += (target.x + 0.5 - this.x) * s;
+      this.y += (target.y + 0.5 - this.y) * s;
+      this.lift += (target.h + 1 - this.lift) * s;
     }
-    const ax = +(this.keys.has('d') || this.keys.has('arrowright')) - +(this.keys.has('a') || this.keys.has('arrowleft'));
-    const ay = +(this.keys.has('s') || this.keys.has('arrowdown')) - +(this.keys.has('w') || this.keys.has('arrowup'));
-    if (ax || ay) { this.release(); this.vx = (ax * 620) / this.zoom; this.vy = (ay * 620) / this.zoom; }
-    if (!this.pointers.size && !this.followId) {
+    const key = (...n: string[]) => +n.some((c) => this.keys.has(c));
+    if (key('q') || key('e')) { this.spin = false; this.goalYaw += (key('q') - key('e')) * dt * 1.6; }
+    const ax = key('d', 'arrowright') - key('a', 'arrowleft');
+    const ay = key('s', 'arrowdown') - key('w', 'arrowup');
+    if ((ax || ay) && !this.site) {
+      this.release();
+      const v = this.dist * 0.8;
+      this.vx = (ax * Math.cos(this.yaw) + ay * Math.sin(this.yaw)) * v;
+      this.vy = (-ax * Math.sin(this.yaw) + ay * Math.cos(this.yaw)) * v;
+    } else if ((ax || ay) && this.site) { this.spin = false; this.goalYaw += ax * dt * 1.6; this.goalPitch = clamp(this.goalPitch - ay * dt, 0.06, 1.5); }
+    if (!this.pointers.size && !this.followId && !this.site) {
       this.x += this.vx * dt;
       this.y += this.vy * dt;
       const drag = Math.exp(-dt * 4.5);
       this.vx *= drag;
       this.vy *= drag;
     }
-    this.zoom += (this.goalZoom - this.zoom) * (1 - Math.exp(-dt * 7));
+    if (!this.site && !target && !this.tour) this.lift += (groundHere + 1 - this.lift) * (1 - Math.exp(-dt * 3));
+    this.dist += (this.goalDist - this.dist) * k;
   }
 
-  /** On the landing page the text sits on the left (or below), so frame the action beside it. */
-  private shift = () => (this.tour && this.w > 860 ? (this.w * 0.22) / this.zoom : 0);
-
-  private plant(c: Chunk): Prop[] {
-    const out: Prop[] = [];
-    const built = new Set<string>();
-    for (const s of c.structures) {
-      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) built.add(`${s.x + dx},${s.y + dy}`);
-      out.push({
-        x: s.x + 0.5, y: s.y + 0.95, frame: STRUCTURE_NAMES.has(s.type) ? s.type : 'statue', size: s.type === 'tower' || s.type === 'portal' ? 3.6 : 3,
-        flip: false, tint: 0xffffff, owner: this.store.owners.get(s.ownerId)?.color ?? 0xffffff,
-      });
-    }
-    for (let i = 0; i < CHUNK * CHUNK; i++) {
-      const flora = FLORA[TERRAIN[ChunkStore.typeOf(c, i)].id];
-      if (!flora) continue;
-      const x = c.cx * CHUNK + (i % CHUNK);
-      const y = c.cy * CHUNK + Math.floor(i / CHUNK);
-      let roll = hash(x, y, 1);
-      for (const [frame, chance, size] of flora) {
-        if (roll >= chance) { roll -= chance; continue; }
-        if (built.has(`${x},${y}`)) break;
-        const biome = c.overrides.get(i)?.b;
-        const own = biome && this.store.biomes.get(biome)?.color;
-        out.push({
-          x: x + 0.2 + hash(x, y, 2) * 0.6, y: y + 0.4 + hash(x, y, 3) * 0.5, frame, size: size * (0.8 + hash(x, y, 4) * 0.45),
-          flip: hash(x, y, 5) > 0.5,
-          // Plants in an invented biome pick up a hint of its colour
-          tint: own ? multiply(0xffffff, [16, 8, 0].map((k) => 0.62 + (0.38 * ((own >> k) & 255)) / 255)) : 0xffffff,
-        });
-        break;
-      }
-    }
-    return out;
+  private behindBuilding(x: number, h: number, y: number) {
+    const to = new THREE.Vector3(x, h, y);
+    return [...this.plots.values()].some((p) => p.hides(this.camera.position, to));
   }
 
-  private shown: { img: Img; prop: Prop; lit?: Img }[] = [];
-  private lastLight = '';
-  private scenery(halfW: number, halfH: number, light: { rgb: number[]; night: number }) {
-    for (const k of this.dirtyProps) {
-      this.dirtyProps.delete(k);
-      this.props.delete(k);
-      this.windowKey = '';
-    }
-    const visible = this.zoom > 8;
-    const step = 6;
-    const key = visible ? `${Math.floor(this.x / step)},${Math.floor(this.y / step)},${Math.ceil(halfW / step)},${Math.ceil(halfH / step)}` : 'none';
-    const lightKey = light.rgb.map((v) => v.toFixed(2)).join();
-    const s = this.scene!;
-    if (key !== this.windowKey) {
-      this.windowKey = key;
-      this.lastLight = '';
-      const x0 = this.x - halfW - step - 2;
-      const x1 = this.x + halfW + step + 2;
-      const y0 = this.y - halfH - step;
-      const y1 = this.y + halfH + step + 4;
-      let n = 0;
-      let g = 0;
-      this.shown = [];
-      const take = (frame: string) => {
-        const img = this.pool[n] ?? (this.pool[n] = s.add.image(0, 0, 'atlas').setOrigin(0.5, FOOT / CELL));
-        n++;
-        return img.setTexture('atlas', frame).setVisible(true);
-      };
-      if (visible) {
-        for (let cy = chunkOf(y0); cy <= chunkOf(y1); cy++) for (let cx = chunkOf(x0); cx <= chunkOf(x1); cx++) {
-          const ck = `${cx},${cy}`;
-          const c = this.store.chunks.get(ck);
-          if (!c) continue;
-          let list = this.props.get(ck);
-          if (!list) { list = this.plant(c); this.props.set(ck, list); }
-          for (const p of list) {
-            if (p.x < x0 || p.x > x1 || p.y < y0 || p.y > y1) continue;
-            // Small stuff is invisible from high up, so don't pay for it
-            if (this.zoom < 16 && p.size < 1.4 && p.owner === undefined) continue;
-            const scale = (p.size * U) / CELL * 1.15;
-            const place = (img: Img, lift: number) => img.setPosition(p.x * U, p.y * U).setScale(scale).setFlipX(p.flip).setDepth(p.y + lift);
-            const img = place(take(p.frame), 0);
-            const glow = GLOW[p.frame];
-            let lit: Img | undefined;
-            if (glow) {
-              lit = this.glows[g] ?? (this.glows[g] = s.add.image(0, 0, 'soft').setBlendMode('ADD'));
-              g++;
-              lit.setVisible(true).setTint(glow).setPosition(p.x * U, (p.y - p.size * 0.35) * U).setScale(p.size * 2.1).setDepth(p.y + 0.02);
-            }
-            this.shown.push({ img, prop: p, lit });
-            if (p.owner !== undefined) this.shown.push({ img: place(take(`${p.frame}+`), 0.01), prop: { ...p, tint: p.owner } });
-          }
-        }
-      }
-      for (let i = n; i < this.pool.length; i++) this.pool[i].setVisible(false);
-      for (let i = g; i < this.glows.length; i++) this.glows[i].setVisible(false);
-      // Drop plant lists of places far away
-      if (this.props.size > 120) for (const k of this.props.keys()) {
-        const [cx, cy] = k.split(',').map(Number);
-        if (Math.hypot(cx - chunkOf(this.x), cy - chunkOf(this.y)) > 9) this.props.delete(k);
-      }
-    }
-    if (lightKey !== this.lastLight) {
-      this.lastLight = lightKey;
-      for (const { img, prop, lit } of this.shown) {
-        img.setTint(multiply(prop.tint, light.rgb));
-        lit?.setAlpha(0.08 + light.night * 0.6);
-      }
-    }
-    // Things that just appeared pop out of the ground
-    if (this.sprouts.size) {
-      const now = performance.now();
-      for (const { img, prop } of this.shown) {
-        const born = this.sprouts.get(`${Math.floor(prop.x)},${Math.floor(prop.y)}`);
-        if (born === undefined) continue;
-        const t = Math.min(1, (now - born) / 600);
-        const pop = t === 1 ? 1 : 1 - Math.cos(t * 9) * Math.exp(-t * 5);
-        img.setScale((prop.size * U * 1.15 / CELL) * pop);
-      }
-      for (const [k, born] of this.sprouts) if (now - born > 1200) this.sprouts.delete(k);
-    }
+  private readonly v = new THREE.Vector3();
+  private project(x: number, y: number, z: number) {
+    this.v.set(x, y, z).project(this.camera);
+    return this.v.z > 1 ? null : { x: (this.v.x * 0.5 + 0.5) * this.w, y: (0.5 - this.v.y * 0.5) * this.h };
   }
 
-  private animate(dt: number, halfW: number, halfH: number, light: { rgb: number[]; night: number }) {
-    const now = performance.now();
-    const tint = multiply(0xffffff, light.rgb.map((v) => Math.min(1, v * 0.85 + 0.15)));
-    const scale = Math.max(1, 13 / this.zoom); // creatures stay findable when zoomed out
+  private creatures(dt: number, now: number) {
+    const light = this.sky.tint.clone().lerp(new THREE.Color(1, 1, 1), 0.12);
+    for (const m of this.skins.values()) m.color.copy(light);
+    const reach = this.radius * CHUNK + 70;
+    const { studio } = this;
     for (const a of this.actors.values()) {
       const { view: v } = a;
-      const far = Math.abs(a.x - this.x) > halfW + 150 || Math.abs(a.y - this.y) > halfH + 150;
-      if (now - a.seen > 20_000 || far) { this.drop(a); continue; }
+      const away = Math.hypot(a.x - this.x, a.y - this.y);
+      if (now - a.seen > 20_000 || away > reach) { this.drop(a); continue; }
       const k = 1 - Math.exp(-dt * 6);
       const dx = (v.x - a.x) * k;
       const dy = (v.y - a.y) * k;
       a.x += dx;
       a.y += dy;
+      a.h += (this.floor(a.x, a.y) - a.h) * (1 - Math.exp(-dt * 11));
       a.speed += (Math.hypot(dx, dy) / dt - a.speed) * Math.min(1, dt * 8);
-      if (Math.abs(dx) > 0.004) a.facing = dx < 0 ? -1 : 1;
+      const side = dx * Math.cos(this.yaw) - dy * Math.sin(this.yaw);
+      if (Math.abs(side) > 0.004) a.facing = side < 0 ? -1 : 1;
       const asleep = v.activity === 'sleeping';
       const walking = a.speed > 0.35;
       a.hop += dt * (walking ? 6 + a.speed * 1.7 : asleep ? 1.2 : 2.4);
-      const lift = walking ? Math.abs(Math.sin(a.hop)) : 0;
+      const lift = walking ? Math.abs(Math.sin(a.hop)) * 0.45 : 0;
       const squash = walking ? Math.sin(a.hop * 2) * 0.07 : Math.sin(a.hop) * 0.028;
       a.blinkAt -= dt;
       if (a.blinkAt < -0.13) a.blinkAt = 1.5 + Math.random() * 4;
-      const size = (2.15 * U * scale) / 256;
-      const wet = this.wetAt(a.x, a.y);
-      const px = (a.x + 0.5) * U;
-      const py = (a.y + 0.62) * U;
-      a.body.setTexture(this.skin(v, asleep || a.blinkAt < 0))
-        .setPosition(px, py - lift * 0.42 * U * scale + (wet ? 0.35 * U * scale : 0))
-        .setScale(size * (1 + squash), size * (1 - squash) * (asleep ? 0.86 : 1))
-        .setFlipX(a.facing < 0).setRotation(walking ? Math.sin(a.hop) * 0.07 : 0)
-        .setTint(tint).setDepth(a.y + 0.65);
-      // Swimmers are cut off at the waterline
-      if (wet) a.body.setCrop(0, 0, 256, 192); else a.body.setCrop();
-      a.shadow.setPosition(px, py).setScale(((1.5 - lift * 0.35) * U * scale) / 64, (0.55 * U * scale) / 64).setDepth(a.y + 0.6)
-        .setTint(wet ? 0xffffff : 0x1a1440).setAlpha(wet ? 0.6 : 0.38);
+      const size = 2.3 * Math.max(1, this.dist / 75);
+      const tall = size * (1 - squash) * (asleep ? 0.86 : 1);
+      a.mesh.material = this.skin(v, asleep || a.blinkAt < 0);
+      a.mesh.position.set(a.x + 0.5, a.h + tall * 0.43 + lift, a.y + 0.5);
+      a.mesh.scale.set(size * (1 + squash) * a.facing, tall, 1);
+      a.mesh.rotation.set(0, this.yaw, walking ? Math.sin(a.hop) * 0.07 : 0);
+      const swims = a.h < -0.4;
+      a.shadow.visible = !swims;
+      a.shadow.position.set(a.x + 0.5, a.h + 0.07, a.y + 0.5);
+      a.shadow.scale.setScalar(size * (0.85 - lift * 0.4));
 
-      const sx = (a.x + 0.5 - this.x) * this.zoom + this.w / 2;
-      const sy = (a.y + 0.62 - this.y) * this.zoom + this.h / 2;
-      const top = sy - 2.15 * this.zoom * scale;
-      const off = sx < -120 || sx > this.w + 120 || sy < -40 || sy > this.h + 160;
-      a.label.style.display = off || (this.zoom < 11 && v.id !== this.mineId) ? 'none' : '';
-      a.label.style.transform = `translate(${sx.toFixed(1)}px, ${(sy + 3).toFixed(1)}px) translateX(-50%)`;
+      const s = this.project(a.x + 0.5, a.h, a.y + 0.5);
+      const top = this.project(a.x + 0.5, a.h + tall, a.y + 0.5);
+      if (now > a.checkAt) { a.checkAt = now + 220 + Math.random() * 120; a.hidden = this.behindBuilding(a.x + 0.5, a.h + 1.6, a.y + 0.5); }
+      const off = a.hidden || !s || !top || s.x < -120 || s.x > this.w + 120 || s.y < -40 || s.y > this.h + 160;
+      a.label.style.display = off || (studio && v.id !== this.mineId) || (away > 75 && v.id !== this.mineId) ? 'none' : '';
+      if (s) a.label.style.transform = `translate(${s.x.toFixed(1)}px, ${(s.y + 5).toFixed(1)}px) translateX(-50%)`;
       if (a.bubble) {
         if (now > a.bubbleUntil) { a.bubble.remove(); a.bubble = null; } else {
-          a.bubble.style.display = off || this.zoom < 14 ? 'none' : '';
-          a.bubble.style.transform = `translate(${sx.toFixed(1)}px, ${(top - 4).toFixed(1)}px) translate(-50%, -100%)`;
+          a.bubble.style.display = off || away > 60 || studio ? 'none' : '';
+          if (top) a.bubble.style.transform = `translate(${top.x.toFixed(1)}px, ${(top.y - 6).toFixed(1)}px) translate(-50%, -100%)`;
         }
       }
     }
+    for (const p of this.plots.values()) {
+      const tag = this.plotTags.get(p.info.id);
+      if (!tag) continue;
+      const [cx, cy] = [p.info.cx * CHUNK + 32, p.info.cy * CHUNK + 32];
+      const s = this.project(cx, heightOf(p.info.ground) + p.height * UNIT + 3.5, cy);
+      const show = s && !this.tour && this.site?.id !== p.info.id && !studio && p.info.version > 1 && Math.hypot(cx - this.x, cy - this.y) < 120;
+      tag.style.display = show ? '' : 'none';
+      if (!show) continue;
+      if (tag.textContent !== p.info.title) tag.textContent = p.info.title;
+      tag.style.transform = `translate(${s.x.toFixed(1)}px, ${s.y.toFixed(1)}px) translate(-50%, -50%)`;
+    }
   }
 
-  private wetAt(x: number, y: number) {
-    const tx = Math.round(x);
-    const ty = Math.round(y);
-    const c = this.store.chunks.get(`${chunkOf(tx)},${chunkOf(ty)}`);
-    if (!c) return false;
-    const i = mod(ty, CHUNK) * CHUNK + mod(tx, CHUNK);
-    return ChunkStore.typeOf(c, i) === 0 && !c.structures.some((s) => s.type === 'bridge' && Math.hypot(s.x - tx, s.y - ty) < 1.5);
+  private particles(dt: number) {
+    const m = new THREE.Matrix4();
+    for (let i = this.bits.length - 1; i >= 0; i--) {
+      const b = this.bits[i];
+      b.life -= dt;
+      b.v.y -= 13 * dt;
+      b.p.addScaledVector(b.v, dt);
+      if (b.life <= 0) this.bits.splice(i, 1);
+    }
+    this.bits.forEach((b, i) => {
+      const s = Math.min(1, b.life * 2.5);
+      this.bitMesh.setMatrixAt(i, m.makeScale(s, s, s).setPosition(b.p));
+      this.bitMesh.setColorAt(i, b.c);
+    });
+    this.bitMesh.count = this.bits.length;
+    this.bitMesh.instanceMatrix.needsUpdate = true;
+    if (this.bitMesh.instanceColor) this.bitMesh.instanceColor.needsUpdate = true;
   }
 }

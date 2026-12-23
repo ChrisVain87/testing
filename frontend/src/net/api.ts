@@ -1,4 +1,4 @@
-import type { ChunkPayload, CreatureView, Me, Memory, TopBiome, User, WorldEvent } from '../types';
+import type { AssetInfo, BuildView, ChunkPayload, CreatureView, Placement, PlotInfo, Me, Memory, TopBiome, User, WorldEvent } from '../types';
 
 const KEY = 'creature-world';
 export interface Tokens { accessToken: string; refreshToken: string }
@@ -46,10 +46,10 @@ async function call<T>(method: string, path: string, body?: unknown, retry = tru
     res = await fetch(`/api${path}`, {
       method,
       headers: {
-        ...(body ? { 'content-type': 'application/json' } : {}),
+        ...(body ? { 'content-type': body instanceof Blob ? 'model/gltf-binary' : 'application/json' } : {}),
         ...(tokens ? { authorization: `Bearer ${tokens.accessToken}` } : {}),
       },
-      body: body ? JSON.stringify(body) : undefined,
+      body: body instanceof Blob ? body : body ? JSON.stringify(body) : undefined,
     });
   } catch {
     throw new ApiError('The world server is not answering. Is it running?', 0);
@@ -81,6 +81,22 @@ export const api = {
   models: (provider: string, apiKey: string) => call<string[]>('POST', '/llm/models', { provider, apiKey }),
   report: (creatureId: string, reason: string) => call<void>('POST', '/reports', { creatureId, reason }),
   chunks: (at: number[]) => call<ChunkPayload[]>('POST', '/world/chunks', { at }),
+  plots: () => call<PlotInfo[]>('GET', '/plots'),
+  plot: (slug: string) => call<PlotInfo>('GET', `/plots/s/${encodeURIComponent(slug)}`),
+  scene: (id: string) => call<{ version: number; shape: number; place: Record<string, Placement> }>('GET', `/plots/${id}/scene`),
+  shelf: () => call<string[]>('GET', '/plots/shelf'),
+  site: () => call<BuildView>('GET', '/build'),
+  build: (text: string, reviews: number) => call<BuildView>('POST', '/build', { text, reviews }),
+  stopBuild: () => call<void>('POST', '/build/stop'),
+  addPart: (what: { shelf?: string; asset?: string }) => call<BuildView>('POST', '/build/parts', what),
+  copyPart: (name: string) => call<BuildView>('POST', `/build/parts/${encodeURIComponent(name)}/copy`),
+  arrange: (name: string, h: Placement) => call<BuildView>('PATCH', `/build/parts/${encodeURIComponent(name)}`, h),
+  removePart: (name: string) => call<BuildView>('DELETE', `/build/parts/${encodeURIComponent(name)}`),
+  removeFile: (id: string) => call<BuildView>('DELETE', `/build/files/${id}`),
+  upload: (name: string, glb: Blob) => call<AssetInfo>('POST', `/build/files?name=${encodeURIComponent(name)}`, glb),
+  undoBuild: () => call<BuildView>('POST', '/build/undo'),
+  clearBuild: () => call<BuildView>('DELETE', '/build'),
+  renameBuild: (title: string) => call<BuildView>('PATCH', '/build', { title }),
   biomes: () => call<TopBiome[]>('GET', '/world/biomes'),
   events: () => call<WorldEvent[]>('GET', '/world/events'),
   stats: () => call<{ creatures: number; tiles: number; biomes: number; structures: number }>('GET', '/world/stats'),

@@ -23,8 +23,8 @@ export class LlmService {
 
   seal = (apiKey: string) => encrypt(apiKey, this.config.getOrThrow('encryptionKey'));
 
-  private openai(provider: Exclude<Provider, 'anthropic'>, apiKey: string) {
-    return new OpenAI({ apiKey, baseURL: OPENAI_COMPATIBLE[provider], timeout: 120_000, maxRetries: 1 });
+  private openai(provider: Exclude<Provider, 'anthropic'>, apiKey: string, timeout = 120_000) {
+    return new OpenAI({ apiKey, baseURL: OPENAI_COMPATIBLE[provider], timeout, maxRetries: 1 });
   }
 
   /** Asking for the model list doubles as a free key check, and never goes stale. */
@@ -60,6 +60,40 @@ export class LlmService {
       response_format: { type: 'json_object' },
     });
     return reply.choices[0]?.message?.content ?? '';
+  }
+
+  /** Like ask, but with pictures and room for a long answer. Reports what it cost. */
+  async design(provider: Provider, model: string, sealedKey: string, system: string, text: string, pictures: Buffer[]) {
+    const apiKey = decrypt(sealedKey, this.config.getOrThrow('encryptionKey'));
+    const images = pictures.map((p) => p.toString('base64'));
+    if (provider === 'anthropic') {
+      const message = await new Anthropic({ apiKey, maxRetries: 1 }).messages.stream({
+        model,
+        max_tokens: 32000,
+        system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }],
+        messages: [{ role: 'user', content: [
+          ...images.map((data) => ({ type: 'image' as const, source: { type: 'base64' as const, media_type: 'image/png' as const, data } })),
+          { type: 'text' as const, text },
+        ] }],
+      }).finalMessage();
+      if (message.stop_reason === 'refusal') throw new Error('The model declined this request');
+      if (message.stop_reason === 'max_tokens') throw new Error('The design became too long to finish. Ask for it in smaller steps');
+      const u = message.usage;
+      return {
+        reply: message.content.map((b) => (b.type === 'text' ? b.text : '')).join(''),
+        tokensIn: u.input_tokens + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0), tokensOut: u.output_tokens,
+      };
+    }
+    const r = await this.openai(provider, apiKey, 600_000).chat.completions.create({
+      model,
+      messages: [{ role: 'system', content: system }, { role: 'user', content: [
+        ...images.map((data) => ({ type: 'image_url' as const, image_url: { url: `data:image/png;base64,${data}` } })),
+        { type: 'text' as const, text },
+      ] }],
+      response_format: { type: 'json_object' },
+    });
+    if (r.choices[0]?.finish_reason === 'length') throw new Error('The design became too long to finish. Ask for it in smaller steps');
+    return { reply: r.choices[0]?.message?.content ?? '', tokensIn: r.usage?.prompt_tokens ?? 0, tokensOut: r.usage?.completion_tokens ?? 0 };
   }
 
   /** A message that is safe to show: provider SDK errors can echo parts of the key. */

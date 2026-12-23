@@ -1,6 +1,6 @@
 import { api } from '../net/api';
 import { socket } from '../net/socket';
-import type { BiomeInfo, ChunkPayload, OwnerInfo, StructureInfo, TileBatch, TileOverride } from '../types';
+import type { BiomeInfo, ChunkPayload, OwnerInfo, PlotInfo, StructureInfo, TileBatch, TileOverride } from '../types';
 import { CHUNK, SEA, TERRAIN, chunkOf, mod } from './terrain';
 
 export interface Chunk {
@@ -8,6 +8,7 @@ export interface Chunk {
   types: Uint8Array; heights: Uint8Array;
   overrides: Map<number, TileOverride>;
   structures: StructureInfo[];
+  plot: PlotInfo | null;
 }
 interface Box { x0: number; y0: number; x1: number; y1: number }
 
@@ -27,16 +28,19 @@ export class ChunkStore {
   onChunk: (c: Chunk) => void = () => {};
   onTiles: (c: Chunk, changed: TileOverride[]) => void = () => {};
   onStructure: (c: Chunk, s: StructureInfo) => void = () => {};
+  onPlot: (c: Chunk) => void = () => {};
 
   constructor() {
     socket.on('tiles', this.applyTiles);
     socket.on('structure', this.applyStructure);
+    socket.on('plot', this.applyPlot);
     socket.on('connect', this.resync);
   }
 
   destroy() {
     socket.off('tiles', this.applyTiles);
     socket.off('structure', this.applyStructure);
+    socket.off('plot', this.applyPlot);
     socket.off('connect', this.resync);
   }
 
@@ -94,7 +98,7 @@ export class ChunkStore {
     this.learn(p);
     const chunk: Chunk = {
       cx: p.cx, cy: p.cy, types: bytes(p.types), heights: bytes(p.heights),
-      overrides: new Map(p.tiles.map((t) => [t.i, t])), structures: p.structures,
+      overrides: new Map(p.tiles.map((t) => [t.i, t])), structures: p.structures, plot: p.plot,
     };
     const k = keyOf(p.cx, p.cy);
     this.chunks.delete(k);
@@ -122,6 +126,25 @@ export class ChunkStore {
     c.structures.push(p.structure);
     this.onStructure(c, p.structure);
   };
+
+  private applyPlot = (p: { plot: PlotInfo; opened: boolean }) => {
+    const k = keyOf(p.plot.cx, p.plot.cy);
+    // Opening a plot clears and levels the ground, so the whole chunk has to come again
+    if (p.opened || this.loading.has(k)) this.stale.add(k);
+    const c = this.chunks.get(k);
+    if (!c || p.opened) return;
+    c.plot = p.plot;
+    this.onPlot(c);
+  };
+
+  ownerAt(x: number, y: number): string | null {
+    return this.chunks.get(keyOf(chunkOf(x), chunkOf(y)))?.overrides.get(mod(y, CHUNK) * CHUNK + mod(x, CHUNK))?.o ?? null;
+  }
+
+  tile(x: number, y: number): { chunk: Chunk; i: number } | null {
+    const chunk = this.chunks.get(keyOf(chunkOf(x), chunkOf(y)));
+    return chunk ? { chunk, i: mod(y, CHUNK) * CHUNK + mod(x, CHUNK) } : null;
+  }
 
   static typeOf = (c: Chunk, i: number) => c.overrides.get(i)?.t ?? c.types[i];
 

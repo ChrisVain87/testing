@@ -5,6 +5,7 @@ import { APP_GUARD } from '@nestjs/core';
 import { EventEmitterModule } from '@nestjs/event-emitter';
 import { ScheduleModule } from '@nestjs/schedule';
 import { SkipThrottle, ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
+import { BuildModule } from './build/build.module';
 import { AuthModule } from './auth/auth.module';
 import configuration from './config/configuration';
 import { CreaturesModule } from './creatures/creatures.module';
@@ -36,6 +37,7 @@ class HealthController {
     AuthModule,
     LlmModule,
     CreaturesModule,
+    BuildModule,
     RealtimeModule,
     ModerationModule,
   ],

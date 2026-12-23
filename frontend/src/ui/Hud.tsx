@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { speciesOf } from '../creatures/species';
 import { api, type Brain } from '../net/api';
-import { goHome, openPanel, signOut, toast, useGame, view, type Panel } from '../state';
-import type { Action, CreatureView, Memory, TopBiome } from '../types';
+import { goHome, openPanel, openStudio, signOut, toast, useGame, view, visit, type Panel } from '../state';
+import type { Action, CreatureView, Memory, PlotInfo, TopBiome } from '../types';
 import { ChunkStore } from '../world/chunks';
 import { CHUNK, css, timeOfDay } from '../world/terrain';
 import { ago, Bar, countdown, Icon, Note, Portrait, useNow } from './bits';
@@ -134,10 +134,11 @@ function Dock() {
   const now = useNow();
   const wait = countdown(me?.promptCooldownEndsAt, now);
   const items: [Exclude<Panel, null | 'prompt'>, string][] = [
-    ['journal', 'Journal'], ['news', 'News'], ['ranking', 'Ranking'], ['biomes', 'Biomes'], ['settings', 'Settings'],
+    ['gallery', 'Creations'], ['journal', 'Journal'], ['news', 'News'], ['ranking', 'Ranking'], ['biomes', 'Biomes'], ['settings', 'Settings'],
   ];
   return (
     <nav className="dock">
+      <button className="studio" onClick={openStudio}><Icon name="cube" /><span>Build</span></button>
       <button className="speak" data-ready={!wait} aria-expanded={panel === 'prompt'} onClick={() => openPanel('prompt')}>
         <Icon name="prompt" /><span>{wait ? <>Next prompt in <b>{wait}</b></> : `Talk to ${me!.name}`}</span>
       </button>
@@ -223,7 +224,7 @@ function NewsPanel() {
     <ul className="lines">
       {feed.map((e) => (
         <li key={e.createdAt + e.creatureId} data-kind={e.type}>
-          <button onClick={() => view?.flyTo(e.x, e.y, 34)}><p>{e.text}</p><small>{ago(e.createdAt, now)}</small></button>
+          <button onClick={() => view?.flyTo(e.x, e.y)}><p>{e.text}</p><small>{ago(e.createdAt, now)}</small></button>
         </li>
       ))}
     </ul>
@@ -239,7 +240,7 @@ function RankingPanel() {
     <ol className="rank">
       {rows.map((c) => (
         <li key={c.id} data-me={c.id === me?.id}>
-          <button onClick={() => view?.follow(c.id, c, 36)}>
+          <button onClick={() => view?.follow(c.id, c)}>
             <Portrait preset={c.preset} variant={c.colorVariant} size={42} />
             <span><b>{c.name}</b><small>level {c.level}{c.isWild ? ', wild' : ''}</small><i style={{ width: `${(c.tilesOwned / top) * 100}%`, background: css(c.color) }} /></span>
             <em>{c.tilesOwned}<small> tiles</small></em>
@@ -260,6 +261,23 @@ function BiomesPanel() {
         <li key={b.id}>
           <button style={{ '--c': css(b.color) } as React.CSSProperties} onClick={() => view?.flyTo(b.creature.posX, b.creature.posY)}>
             <b>{b.name}</b><p>{b.description}</p><small>by {b.creature.name}, {b.tileCount} tiles</small>
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function GalleryPanel() {
+  const [rows, error] = useLoad<PlotInfo[]>(api.plots);
+  if (!rows) return <Wait error={error} />;
+  return (
+    <ul className="gallery">
+      {rows.map((p) => (
+        <li key={p.id}>
+          <button onClick={() => visit(p)}>
+            <img src={`/api/plots/s/${p.slug}/picture.png?v=${p.version}`} alt="" width={150} height={150} loading="lazy" />
+            <b>{p.title}</b><small>{p.owner}</small>
           </button>
         </li>
       ))}
@@ -300,7 +318,7 @@ function SettingsPanel() {
 
 const PANELS: Record<Exclude<Panel, null>, [string, () => ReactNode]> = {
   prompt: ['A word with your creature', PromptPanel], journal: ['Journal', JournalPanel], news: ['World news', NewsPanel],
-  ranking: ['Biggest territories', RankingPanel], biomes: ['Invented biomes', BiomesPanel], settings: ['Settings', SettingsPanel],
+  ranking: ['Biggest territories', RankingPanel], biomes: ['Invented biomes', BiomesPanel], gallery: ['Creations', GalleryPanel], settings: ['Settings', SettingsPanel],
 };
 
 function Drawer() {

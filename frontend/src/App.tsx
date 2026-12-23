@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { boot, setView, useGame } from './state';
+import { boot, setView, useGame, visit } from './state';
 import { Hud } from './ui/Hud';
+import { Studio, Visit } from './ui/Studio';
 import { Auth, Create, Landing } from './ui/Welcome';
 import { WorldView } from './world/view';
 
@@ -13,6 +14,7 @@ function World() {
       const v = new WorldView(ref.current!);
       v.onSelect = (selected) => useGame.setState({ selected });
       v.onTile = (tile) => useGame.setState({ tile });
+      v.onPlotTap = (p) => { if (['game', 'visit'].includes(useGame.getState().phase)) visit(p); };
       v.onFollow = (following) => useGame.setState({ following });
       v.spectate();
       setView(v);
@@ -25,7 +27,7 @@ function World() {
   return <div className="world" ref={ref}>{failed && <p className="failed">The world can't be drawn here: {failed}</p>}</div>;
 }
 
-const SCREENS = { loading: () => null, landing: Landing, auth: Auth, create: Create, game: Hud };
+const SCREENS = { loading: () => null, landing: Landing, auth: Auth, create: Create, game: Hud, studio: Studio, visit: Visit };
 
 export default function App() {
   const { phase, toasts, online } = useGame();

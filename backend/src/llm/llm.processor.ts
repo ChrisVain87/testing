@@ -1,168 +1,102 @@
-import { Process, Processor } from '@nestjs/bull';
+import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Logger } from '@nestjs/common';
-import { Job } from 'bull';
-import { LLMService } from './llm.service';
-import { PromptBuilder } from './prompt-builder';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { Job, UnrecoverableError } from 'bullmq';
 import { PrismaService } from '../database/prisma.service';
-import { MapService } from '../map/map.service';
+import { WorldService } from '../world/world.service';
+import { LlmService, Provider } from './llm.service';
+import { instinctPlan } from './instinct';
+import { recall } from './memory';
+import { parsePlan } from './plan';
+import { describeSituation, SYSTEM_PROMPT } from './prompt';
 
-interface LLMJob {
-  creatureId: string;
-  isInitial: boolean;
-}
+const COMPASS = ['east', 'south-east', 'south', 'south-west', 'west', 'north-west', 'north', 'north-east'];
+const bearing = (dx: number, dy: number) => COMPASS[(Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) + 8) % 8];
 
-@Processor('llm-queue')
-export class LLMProcessor {
-  private readonly logger = new Logger(LLMProcessor.name);
+@Processor('plans', { concurrency: 8 })
+export class LlmProcessor extends WorkerHost {
+  private readonly logger = new Logger(LlmProcessor.name);
 
   constructor(
-    private readonly llmService: LLMService,
-    private readonly promptBuilder: PromptBuilder,
+    private readonly llm: LlmService,
     private readonly prisma: PrismaService,
-    private readonly mapService: MapService,
-  ) {}
+    private readonly world: WorldService,
+    private readonly events: EventEmitter2,
+  ) {
+    super();
+  }
 
-  @Process('execute-prompt')
-  async executePrompt(job: Job<LLMJob>) {
+  async process(job: Job<{ creatureId: string }>) {
     const { creatureId } = job.data;
-    this.logger.log(`Processing LLM job for creature ${creatureId}`);
+    const c = await this.prisma.creature.findUnique({ where: { id: creatureId }, include: { allies: true } });
+    if (!c) return;
+
+    const R = 90;
+    const near = (await this.prisma.creature.findMany({
+      where: { id: { not: c.id }, posX: { gte: c.posX - R, lte: c.posX + R }, posY: { gte: c.posY - R, lte: c.posY + R } },
+      take: 30,
+    }))
+      .map((n) => ({ n, d: Math.hypot(n.posX - c.posX, n.posY - c.posY) }))
+      .sort((a, b) => a.d - b.d)
+      .slice(0, 8);
 
     try {
-      // Load creature
-      const creature = await this.prisma.creature.findUnique({
-        where: { id: creatureId },
-        include: {
-          alliances: { select: { allyId: true } },
-          memories: {
-            orderBy: [{ importance: 'desc' }, { createdAt: 'desc' }],
-            take: 8,
-          },
-        },
-      });
-
-      if (!creature) {
-        this.logger.warn(`Creature ${creatureId} not found`);
-        return;
+      let plan;
+      if (c.llmProvider === 'instinct') {
+        plan = instinctPlan(c.systemPrompt, near.map((x) => x.n.id));
+      } else {
+        const memories = await this.prisma.memory.findMany({
+          where: { creatureId }, orderBy: { createdAt: 'desc' }, take: 300,
+        });
+        const allies = new Set(c.allies.map((a) => a.toId));
+        const user = describeSituation({
+          creature: { ...c, x: c.posX, y: c.posY },
+          surroundings: await this.look(c.posX, c.posY),
+          nearby: near.map(({ n, d }) => ({
+            id: n.id, name: n.name, preset: n.preset, level: n.level, distance: Math.round(d),
+            direction: bearing(n.posX - c.posX, n.posY - c.posY), ally: allies.has(n.id),
+          })),
+          memories: recall(memories, c.systemPrompt),
+          recentActions: (c.recentActions as string[]).slice(-20),
+        });
+        const reply = await this.llm.ask(c.llmProvider as Provider, c.llmModel!, c.encryptedApiKey!, SYSTEM_PROMPT, user);
+        plan = parsePlan(reply, c.llmModel!);
       }
-
-      // Get nearby tiles (3x3 chunks)
-      const nearbyTiles: any[] = [];
-      try {
-        for (let dx = -1; dx <= 1; dx++) {
-          for (let dy = -1; dy <= 1; dy++) {
-            const chunk = await this.mapService.getChunk(
-              creature.chunkX + dx,
-              creature.chunkY + dy,
-            );
-            chunk.tiles.forEach((row: any[]) =>
-              row.forEach((tile: any) => {
-                if (tile.type !== 'grass') nearbyTiles.push(tile);
-              }),
-            );
-          }
-        }
-      } catch (err) {
-        this.logger.warn('Failed to load nearby tiles', err);
+      await this.prisma.creature.update({ where: { id: c.id }, data: { plan: plan as object, planError: null } });
+      this.events.emit('plan.ready', { creatureId, plan });
+    } catch (e) {
+      const reason = this.llm.explain(e);
+      const status = (e as { status?: number })?.status;
+      const hopeless = !!status && status >= 400 && status < 500 && status !== 429 && status !== 408;
+      const last = hopeless || job.attemptsMade + 1 >= (job.opts.attempts ?? 1);
+      this.logger.warn(`No plan for ${creatureId}: ${reason}`);
+      if (last) {
+        // Nobody should lose four hours to a typo in a key: reopen the prompt right away
+        await this.prisma.creature.update({
+          where: { id: c.id }, data: { planError: reason, promptCooldownEndsAt: null },
+        });
+        this.events.emit('plan.failed', { creatureId, reason });
       }
-
-      // Get nearby creatures
-      const nearbyCreatureData = await this.prisma.creature.findMany({
-        where: {
-          chunkX: { gte: creature.chunkX - 2, lte: creature.chunkX + 2 },
-          chunkY: { gte: creature.chunkY - 2, lte: creature.chunkY + 2 },
-          id: { not: creatureId },
-        },
-        take: 10,
-        select: {
-          id: true,
-          name: true,
-          emoji: true,
-          posX: true,
-          posY: true,
-          health: true,
-          level: true,
-        },
-      });
-
-      const allyIds = new Set(creature.alliances.map((a) => a.allyId));
-
-      const context = {
-        creature: {
-          id: creature.id,
-          name: creature.name,
-          preset: creature.preset,
-          level: creature.level,
-          stats: {
-            health: creature.health,
-            maxHealth: creature.maxHealth,
-            energy: creature.energy,
-            maxEnergy: creature.maxEnergy,
-            food: creature.food,
-            maxFood: creature.maxFood,
-            materials: creature.materials,
-            maxMaterials: creature.maxMaterials,
-            speed: creature.speed,
-          },
-          position: { x: creature.posX, y: creature.posY },
-          totalTilesOwned: creature.totalTilesOwned,
-          totalStructures: creature.totalStructures,
-          biomeInventions: creature.biomeInventions,
-          alliances: creature.alliances.map((a) => a.allyId),
-          systemPrompt: creature.systemPrompt,
-        },
-        nearbyTiles: nearbyTiles.slice(0, 50),
-        nearbyCreatures: nearbyCreatureData.map((c) => ({
-          id: c.id,
-          name: c.name,
-          emoji: c.emoji,
-          distance: Math.hypot(c.posX - creature.posX, c.posY - creature.posY),
-          isAlly: allyIds.has(c.id),
-          stats: { health: c.health, level: c.level },
-        })),
-        memories: creature.memories.map((m) => ({
-          content: m.content,
-          category: m.category,
-          importance: m.importance,
-        })),
-        recentActions: [],
-        worldTime: new Date().toISOString(),
-      };
-
-      const systemPrompt = this.promptBuilder.buildSystemPrompt(context);
-      const userMessage = this.promptBuilder.buildUserMessage(context);
-
-      // Call LLM
-      const plan = await this.llmService.callLLM({
-        provider: creature.llmProvider,
-        model: creature.llmModel,
-        encryptedApiKey: creature.encryptedApiKey,
-        systemPrompt,
-        userMessage,
-      });
-
-      // Save plan to creature
-      await this.prisma.creature.update({
-        where: { id: creatureId },
-        data: {
-          currentBehaviorPlan: plan as any,
-          lastLLMCallAt: new Date(),
-        },
-      });
-
-      // Store memory of this decision
-      await this.prisma.creatureMemory.create({
-        data: {
-          creatureId,
-          content: `Made a new plan: ${plan.summary}. Goal: ${plan.goal}`,
-          category: 'exploration',
-          importance: 6,
-        },
-      });
-
-      this.logger.log(`LLM plan generated for ${creature.name}: ${plan.summary}`);
-    } catch (error) {
-      this.logger.error(`LLM job failed for creature ${creatureId}:`, error);
-      throw error; // Bull will retry
+      // Rethrow without the original error: BullMQ stores messages in Redis
+      throw hopeless ? new UnrecoverableError(reason) : new Error(reason);
     }
+  }
+
+  /** What the creature sees in eight directions. */
+  private async look(x: number, y: number): Promise<string[]> {
+    const lines: string[] = [`here: ${await this.world.terrainAt(x, y)}`];
+    for (let k = 0; k < 8; k++) {
+      const a = (k * Math.PI) / 4;
+      const seen: string[] = [];
+      for (const d of [12, 30, 60]) {
+        const px = Math.round(x + Math.cos(a) * d);
+        const py = Math.round(y + Math.sin(a) * d);
+        const owner = await this.world.ownerAt(px, py);
+        const who = owner && this.world.owners.get(owner);
+        seen.push(`${await this.world.terrainAt(px, py)}${who ? ` (land of ${JSON.stringify(who.name)})` : ''}`);
+      }
+      lines.push(`${COMPASS[k]}: ${seen.join(', then ')}`);
+    }
+    return lines;
   }
 }

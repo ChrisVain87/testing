@@ -4,6 +4,7 @@ node_modules/
 
 # Environment files
 .env
+.env.backup
 .env.local
 .env.*.local
 !.env.example
@@ -30,7 +31,6 @@ pnpm-debug.log*
 # Runtime
 pids
 *.pid
-*.seed
 *.pid.lock
 
 # Coverage

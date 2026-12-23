@@ -1,40 +1,20 @@
-FROM node:20-alpine AS builder
-
+# Build from the repository root: docker build -f backend/Dockerfile .
+FROM node:22-slim AS build
+RUN apt-get update && apt-get install -y --no-install-recommends openssl && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
+COPY package.json package-lock.json ./
+COPY backend/package.json backend/
+COPY frontend/package.json frontend/
+RUN npm ci -w backend --include-workspace-root=false
+COPY backend backend
+RUN cd backend && npx prisma generate && npm run build && npm prune --omit=dev -w backend
 
-# Install dependencies
-COPY package*.json ./
-RUN npm ci --only=production=false
-
-# Generate Prisma client
-COPY prisma ./prisma/
-RUN npx prisma generate
-
-# Build
-COPY . .
-RUN npm run build
-
-# ── Production image ──────────────────────────────────────
-FROM node:20-alpine AS runner
-
-RUN apk add --no-cache curl
-
-WORKDIR /app
-
+FROM node:22-slim
+RUN apt-get update && apt-get install -y --no-install-recommends openssl && rm -rf /var/lib/apt/lists/*
+WORKDIR /app/backend
 ENV NODE_ENV=production
-
-COPY package*.json ./
-RUN npm ci --only=production
-
-COPY --from=builder /app/dist ./dist
-COPY --from=builder /app/node_modules/.prisma ./node_modules/.prisma
-COPY prisma ./prisma/
-
-# Run migrations before starting
-COPY docker-entrypoint.sh ./
-RUN chmod +x docker-entrypoint.sh
-
+COPY --from=build /app/node_modules /app/node_modules
+COPY --from=build /app/backend ./
+USER node
 EXPOSE 4000
-
-ENTRYPOINT ["./docker-entrypoint.sh"]
-CMD ["node", "dist/main"]
+CMD ["sh", "-c", "npx prisma migrate deploy && exec node dist/main"]

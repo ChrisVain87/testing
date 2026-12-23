@@ -1,7 +1,6 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
-import path from 'path';
 
 export default defineConfig({
   plugins: [
@@ -11,9 +10,9 @@ export default defineConfig({
       manifest: {
         name: 'Creature World',
         short_name: 'CreatureWorld',
-        description: 'Massively multiplayer idle strategy game with AI-controlled creatures',
-        theme_color: '#1a1a2e',
-        background_color: '#1a1a2e',
+        description: 'Raise one small creature in an endless shared world',
+        theme_color: '#35bfd0',
+        background_color: '#35bfd0',
         display: 'standalone',
         icons: [
           { src: '/icon-192.png', sizes: '192x192', type: 'image/png' },
@@ -21,17 +20,15 @@ export default defineConfig({
         ],
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
+        globPatterns: ['**/*.{js,css,html,png,woff2}'],
+        maximumFileSizeToCacheInBytes: 4_000_000,
+        navigateFallbackDenylist: [/^\/api/, /^\/socket\.io/],
       },
     }),
   ],
-  resolve: {
-    alias: {
-      '@': path.resolve(__dirname, './src'),
-    },
-  },
   server: {
     port: 3001,
+    strictPort: true,
     proxy: {
       '/api': {
         target: 'http://localhost:4000',
@@ -45,13 +42,13 @@ export default defineConfig({
     },
   },
   build: {
-    target: 'esnext',
+    target: 'es2022',
+    chunkSizeWarningLimit: 1600,
     rollupOptions: {
       output: {
         manualChunks: {
           phaser: ['phaser'],
           react: ['react', 'react-dom'],
-          vendor: ['zustand', '@tanstack/react-query', 'socket.io-client', 'axios'],
         },
       },
     },

@@ -1,284 +1,135 @@
-import {
-  Injectable,
-  ConflictException,
-  NotFoundException,
-  BadRequestException,
-  ForbiddenException,
-} from '@nestjs/common';
+import { InjectQueue } from '@nestjs/bullmq';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { InjectQueue } from '@nestjs/bull';
-import { Queue } from 'bull';
-import * as CryptoJS from 'crypto-js';
+import { Prisma } from '@prisma/client';
+import { Queue } from 'bullmq';
+import { isClean, label } from '../common/text';
 import { PrismaService } from '../database/prisma.service';
-import { MapService } from '../map/map.service';
-import type { CreateCreatureDto } from './dto/create-creature.dto';
-import type { UpdatePromptDto } from './dto/update-prompt.dto';
+import { LlmService } from '../llm/llm.service';
+import { Body, SimulationService } from '../simulation/simulation.service';
+import { WorldService } from '../world/world.service';
+import { BrainDto, CreateCreatureDto } from './creatures.dto';
+import { PRESETS, TERRITORY } from './presets';
 
-const CREATURE_EMOJIS: Record<string, string> = {
-  blobbo: '🫧', fuzzling: '🦔', snorkle: '🐊', zipplet: '⚡',
-  gloomp: '🌿', wobblo: '🐙', squidlet: '🦑', boomba: '💣',
-  fluffnik: '🐰', crinkle: '🦎', plonker: '🐸', zazzle: '🌟',
-};
-
-const LLM_DEFAULT_MODELS: Record<string, string> = {
-  openai: 'gpt-4o-mini',
-  anthropic: 'claude-sonnet-4-6',
-  google: 'gemini-2.0-flash',
-  xai: 'grok-2-mini',
-};
+/** What everybody may know about a creature. Never the prompt, the plan or the key. */
+export const publicView = (b: Body) => ({
+  id: b.id, name: b.name, preset: b.preset, colorVariant: b.colorVariant, color: b.color,
+  level: b.level, isWild: b.isWild, x: b.x, y: b.y, activity: b.activity,
+  tilesOwned: b.tilesOwned, structuresBuilt: b.structuresBuilt, biomesInvented: b.biomesInvented,
+  allies: b.allies.size,
+});
 
 @Injectable()
 export class CreaturesService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
-    private readonly mapService: MapService,
-    @InjectQueue('llm-queue') private readonly llmQueue: Queue,
+    private readonly world: WorldService,
+    private readonly sim: SimulationService,
+    private readonly llm: LlmService,
+    @InjectQueue('plans') private readonly plans: Queue,
   ) {}
 
-  async create(userId: string, dto: CreateCreatureDto) {
-    // One creature per user
-    const existing = await this.prisma.creature.findUnique({ where: { ownerId: userId } });
-    if (existing) throw new ConflictException('You already have a creature');
+  private cooldownEnd = () => new Date(Date.now() + this.config.getOrThrow<number>('promptCooldownMinutes') * 60_000);
 
-    // Encrypt API key
-    const encryptedApiKey = CryptoJS.AES.encrypt(
-      dto.apiKey,
-      this.config.get('encryption.key')!,
-    ).toString();
-
-    // Spawn at random location
-    const spawnX = Math.floor(Math.random() * 1000) - 500;
-    const spawnY = Math.floor(Math.random() * 1000) - 500;
-    const chunkX = Math.floor(spawnX / 64);
-    const chunkY = Math.floor(spawnY / 64);
-
-    const creature = await this.prisma.creature.create({
-      data: {
-        name: dto.name,
-        preset: dto.preset,
-        colorVariant: dto.colorVariant,
-        emoji: CREATURE_EMOJIS[dto.preset] ?? '🌟',
-        ownerId: userId,
-        llmProvider: dto.llmProvider,
-        llmModel: LLM_DEFAULT_MODELS[dto.llmProvider] ?? 'gpt-4o-mini',
-        encryptedApiKey,
-        posX: spawnX,
-        posY: spawnY,
-        chunkX,
-        chunkY,
-        systemPrompt: dto.systemPrompt,
-        promptCooldownEndsAt: new Date(Date.now() + 4 * 60 * 60 * 1000),
-      },
+  private think(creatureId: string) {
+    return this.plans.add('think', { creatureId }, {
+      attempts: 3, backoff: { type: 'exponential', delay: 5000 }, removeOnComplete: true, removeOnFail: 200,
     });
-
-    // Ensure spawn chunk exists
-    await this.mapService.ensureChunkExists(chunkX, chunkY);
-
-    // Claim initial tile
-    await this.mapService.claimTile(spawnX, spawnY, creature.id);
-
-    // Queue first LLM call
-    await this.llmQueue.add('execute-prompt', {
-      creatureId: creature.id,
-      isInitial: true,
-    }, {
-      delay: 2000, // 2s delay to let DB settle
-      attempts: 3,
-      backoff: { type: 'exponential', delay: 5000 },
-    });
-
-    return this.formatCreature(creature);
   }
 
-  async findMyCreature(userId: string) {
-    const creature = await this.prisma.creature.findUnique({
-      where: { ownerId: userId },
-      include: {
-        alliances: { select: { allyId: true } },
-      },
-    });
-
-    if (!creature) throw new NotFoundException('Creature not found');
-    return this.formatCreature(creature);
+  private brain(dto: BrainDto) {
+    if (dto.provider === 'instinct') return { llmProvider: 'instinct', llmModel: null, encryptedApiKey: null };
+    if (!dto.apiKey || !dto.model) throw new BadRequestException('Pick a model and enter an API key');
+    return { llmProvider: dto.provider, llmModel: dto.model, encryptedApiKey: this.llm.seal(dto.apiKey) };
   }
 
-  async findById(id: string) {
-    const creature = await this.prisma.creature.findUnique({
-      where: { id },
-      include: {
-        alliances: { select: { allyId: true } },
-      },
-    });
-
-    if (!creature) throw new NotFoundException('Creature not found');
-    return this.formatCreature(creature);
-  }
-
-  async updatePrompt(userId: string, dto: UpdatePromptDto) {
-    const creature = await this.prisma.creature.findUnique({ where: { ownerId: userId } });
-    if (!creature) throw new NotFoundException('Creature not found');
-
-    // Check cooldown
-    if (creature.promptCooldownEndsAt && creature.promptCooldownEndsAt > new Date()) {
-      const msLeft = creature.promptCooldownEndsAt.getTime() - Date.now();
-      const hoursLeft = Math.ceil(msLeft / 3600000);
-      throw new ForbiddenException(`Cooldown active. Try again in ~${hoursLeft}h`);
-    }
-
-    // Moderation: check for obviously offensive content
-    if (this.isOffensiveContent(dto.systemPrompt)) {
-      throw new BadRequestException('Prompt contains prohibited content');
-    }
-
-    const cooldownEndsAt = new Date(
-      Date.now() + this.config.get<number>('llm.promptCooldownHours')! * 3600000,
-    );
-
-    await this.prisma.creature.update({
-      where: { id: creature.id },
-      data: {
-        systemPrompt: dto.systemPrompt,
-        promptCooldownEndsAt: cooldownEndsAt,
-      },
-    });
-
-    // Queue LLM re-evaluation
-    await this.llmQueue.add('execute-prompt', {
-      creatureId: creature.id,
-      isInitial: false,
-    }, {
-      priority: 1,
-      attempts: 3,
-      backoff: { type: 'exponential', delay: 5000 },
-    });
-
-    return { cooldownEndsAt: cooldownEndsAt.toISOString() };
-  }
-
-  async getLeaderboard(page: number, limit: number) {
-    const [items, total] = await Promise.all([
-      this.prisma.creature.findMany({
-        orderBy: [{ totalTilesOwned: 'desc' }, { level: 'desc' }],
-        skip: (page - 1) * limit,
-        take: limit,
-        include: {
-          alliances: { select: { allyId: true } },
+  async create(ownerId: string, dto: CreateCreatureDto) {
+    const name = label(dto.name, 20, '');
+    if (!name) throw new BadRequestException('Please choose another name');
+    if (!isClean(dto.systemPrompt)) throw new BadRequestException('Please keep the prompt friendly');
+    const stats = PRESETS[dto.preset];
+    const angle = Math.random() * Math.PI * 2;
+    const reach = 25 + Math.random() * 70;
+    const at = await this.world.findLand(Math.round(Math.cos(angle) * reach), Math.round(Math.sin(angle) * reach));
+    try {
+      const row = await this.prisma.creature.create({
+        data: {
+          name, ownerId, preset: dto.preset, colorVariant: dto.colorVariant, systemPrompt: dto.systemPrompt,
+          color: TERRITORY[Math.floor(Math.random() * TERRITORY.length)],
+          ...stats, ...this.brain(dto), health: stats.maxHealth ?? 100, energy: stats.maxEnergy ?? 100,
+          posX: at.x, posY: at.y, homeX: at.x, homeY: at.y, promptCooldownEndsAt: this.cooldownEnd(),
         },
-      }),
-      this.prisma.creature.count(),
-    ]);
+      });
+      this.sim.add(row);
+    } catch (e) {
+      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
+        throw new ConflictException('You already have a creature');
+      }
+      throw e;
+    }
+    const mine = await this.mine(ownerId);
+    await this.think(mine.id);
+    return mine;
+  }
 
+  async mine(ownerId: string) {
+    const c = await this.prisma.creature.findUnique({ where: { ownerId } });
+    const b = c && this.sim.bodies.get(c.id);
+    if (!c || !b) throw new NotFoundException('You have no creature yet');
     return {
-      items: items.map((c) => this.formatCreature(c)),
-      total,
-      page,
-      limit,
-      hasMore: page * limit < total,
+      ...publicView(b), ...this.vitals(b),
+      systemPrompt: c.systemPrompt, provider: c.llmProvider, model: c.llmModel, planError: c.planError,
+      promptCooldownEndsAt: c.promptCooldownEndsAt?.toISOString() ?? null,
     };
   }
 
-  async getMemories(userId: string, page: number, limit: number) {
-    const creature = await this.prisma.creature.findUnique({ where: { ownerId: userId } });
-    if (!creature) throw new NotFoundException('Creature not found');
+  /** The part of the owner's view that changes all the time; pushed every second. */
+  vitals = (b: Body) => ({
+    x: b.x, y: b.y, level: b.level, activity: b.activity,
+    health: b.health, energy: b.energy, food: b.food, materials: b.materials,
+    maxHealth: b.maxHealth, maxEnergy: b.maxEnergy, maxFood: b.maxFood, maxMaterials: b.maxMaterials,
+    experience: b.experience, experienceToNext: b.level * 100,
+    tilesOwned: b.tilesOwned, structuresBuilt: b.structuresBuilt, biomesInvented: b.biomesInvented,
+    allies: b.allies.size,
+    plan: b.plan, step: b.cursor, improvising: b.improvising,
+  });
 
-    const [items, total] = await Promise.all([
-      this.prisma.creatureMemory.findMany({
-        where: { creatureId: creature.id },
-        orderBy: [{ importance: 'desc' }, { createdAt: 'desc' }],
-        skip: (page - 1) * limit,
-        take: limit,
-      }),
-      this.prisma.creatureMemory.count({ where: { creatureId: creature.id } }),
-    ]);
-
-    return {
-      items,
-      total,
-      page,
-      limit,
-      hasMore: page * limit < total,
-    };
-  }
-
-  async updatePosition(creatureId: string, x: number, y: number) {
-    const chunkX = Math.floor(x / 64);
-    const chunkY = Math.floor(y / 64);
-
-    await this.prisma.creature.update({
-      where: { id: creatureId },
-      data: { posX: x, posY: y, chunkX, chunkY },
+  async updatePrompt(ownerId: string, systemPrompt: string) {
+    if (!isClean(systemPrompt)) throw new BadRequestException('Please keep the prompt friendly');
+    const promptCooldownEndsAt = this.cooldownEnd();
+    // The condition is part of the write, so two quick clicks can't both get through
+    const { count } = await this.prisma.creature.updateMany({
+      where: { ownerId, OR: [{ promptCooldownEndsAt: null }, { promptCooldownEndsAt: { lte: new Date() } }] },
+      data: { systemPrompt, promptCooldownEndsAt, planError: null },
     });
+    if (!count) throw new ForbiddenException('Your creature is still busy with your last prompt');
+    const c = await this.prisma.creature.findUniqueOrThrow({ where: { ownerId } });
+    this.sim.setPrompt(c.id, systemPrompt, c.llmProvider);
+    await this.think(c.id);
+    return { promptCooldownEndsAt: promptCooldownEndsAt.toISOString() };
   }
 
-  async updateStats(creatureId: string, stats: Partial<{
-    health: number; energy: number; food: number; materials: number;
-    level: number; experience: number;
-  }>) {
-    await this.prisma.creature.update({
-      where: { id: creatureId },
-      data: stats,
+  /** Swap provider, model or key. Takes effect with the next prompt and does not cost a turn. */
+  async updateBrain(ownerId: string, dto: BrainDto) {
+    const c = await this.prisma.creature.update({ where: { ownerId }, data: { ...this.brain(dto), planError: null } })
+      .catch(() => { throw new NotFoundException('You have no creature yet'); });
+    const b = this.sim.bodies.get(c.id);
+    if (b) b.provider = c.llmProvider;
+    return { provider: c.llmProvider, model: c.llmModel };
+  }
+
+  leaderboard(limit = 30) {
+    return [...this.sim.bodies.values()]
+      .sort((a, b) => b.tilesOwned - a.tilesOwned || b.level - a.level)
+      .slice(0, limit)
+      .map(publicView);
+  }
+
+  memories(ownerId: string) {
+    return this.prisma.memory.findMany({
+      where: { creature: { ownerId } }, orderBy: { createdAt: 'desc' }, take: 60,
+      select: { id: true, content: true, category: true, importance: true, createdAt: true },
     });
-  }
-
-  async addMemory(creatureId: string, content: string, category: string, importance: number) {
-    return this.prisma.creatureMemory.create({
-      data: {
-        creatureId,
-        content,
-        category,
-        importance,
-      },
-    });
-  }
-
-  private formatCreature(creature: any) {
-    const { encryptedApiKey, ...rest } = creature;
-    void encryptedApiKey;
-
-    return {
-      id: rest.id,
-      name: rest.name,
-      preset: rest.preset,
-      colorVariant: rest.colorVariant,
-      emoji: rest.emoji,
-      ownerId: rest.ownerId,
-      ownerUsername: rest.owner?.username ?? '',
-      position: {
-        x: rest.posX,
-        y: rest.posY,
-        chunkX: rest.chunkX,
-        chunkY: rest.chunkY,
-      },
-      stats: {
-        health: rest.health,
-        maxHealth: rest.maxHealth,
-        energy: rest.energy,
-        maxEnergy: rest.maxEnergy,
-        food: rest.food,
-        maxFood: rest.maxFood,
-        materials: rest.materials,
-        maxMaterials: rest.maxMaterials,
-        speed: rest.speed,
-        level: rest.level,
-        experience: rest.experience,
-        experienceToNext: rest.level * 100,
-      },
-      systemPrompt: rest.systemPrompt,
-      currentBehaviorPlan: rest.currentBehaviorPlan,
-      promptCooldownEndsAt: rest.promptCooldownEndsAt?.toISOString() ?? null,
-      lastLLMCallAt: rest.lastLLMCallAt?.toISOString() ?? null,
-      totalTilesOwned: rest.totalTilesOwned,
-      totalStructures: rest.totalStructures,
-      biomeInventions: rest.biomeInventions,
-      alliances: rest.alliances?.map((a: any) => a.allyId) ?? [],
-      isOnline: rest.isOnline,
-      createdAt: rest.createdAt?.toISOString(),
-    };
-  }
-
-  private isOffensiveContent(text: string): boolean {
-    const blocklist = ['[offensive term 1]', '[offensive term 2]']; // Replace with actual moderation logic
-    return blocklist.some((term) => text.toLowerCase().includes(term));
   }
 }

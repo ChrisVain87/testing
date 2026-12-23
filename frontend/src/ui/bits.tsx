@@ -1,0 +1,67 @@
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { drawCreature } from '../creatures/art';
+
+export function Portrait({ preset, variant, size, blink = false }: { preset: string; variant: number; size: number; blink?: boolean }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  const [closed, setClosed] = useState(false);
+  useEffect(() => {
+    if (ref.current) drawCreature(ref.current, preset, variant, closed);
+  }, [preset, variant, closed]);
+  useEffect(() => {
+    if (!blink) return;
+    const t = setInterval(() => { setClosed(true); setTimeout(() => setClosed(false), 130); }, 3100);
+    return () => clearInterval(t);
+  }, [blink]);
+  return <canvas ref={ref} width={size * 2} height={size * 2} style={{ width: size, height: size }} aria-hidden />;
+}
+
+const PATHS: Record<string, string> = {
+  prompt: 'M4 20l1-5L16 4l4 4L9 19zM14 6l4 4', journal: 'M6 3h12v18H6zM9 8h6M9 12h6M9 16h3', news: 'M4 10v4h3l7 5V5L7 10zM18 8c2 2 2 6 0 8',
+  ranking: 'M7 4h10v5a5 5 0 01-10 0zM7 5H3c0 4 2 5 4 5M17 5h4c0 4-2 5-4 5M12 14v4M8 21h8M10 18h4',
+  biomes: 'M12 21V11M12 13C6 13 4 9 4 5c5 0 8 3 8 8zM12 11c0-4 3-7 8-7 0 5-3 7-8 7z',
+  settings: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4', close: 'M6 6l12 12M18 6L6 18', home: 'M12 3v4M12 17v4M3 12h4M17 12h4M12 8a4 4 0 100 8 4 4 0 000-8',
+  plus: 'M12 5v14M5 12h14', minus: 'M5 12h14', check: 'M5 13l4 4L19 7', left: 'M15 5l-7 7 7 7',
+};
+export const Icon = ({ name, size = 22 }: { name: string; size?: number }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+    <path d={PATHS[name]} />
+  </svg>
+);
+
+export function Bar({ label, value, max, tone }: { label: string; value: number; max: number; tone: string }) {
+  return (
+    <div className="bar" role="meter" aria-label={label} aria-valuenow={Math.round(value)} aria-valuemax={max}>
+      <span>{label}</span>
+      <i><b style={{ transform: `scaleX(${Math.min(1, value / max)})`, background: `var(--${tone})` }} /></i>
+      <em>{Math.round(value)}</em>
+    </div>
+  );
+}
+
+export const Note = ({ children }: { children: ReactNode }) => <p className="note" role="alert">{children}</p>;
+
+/** Re-render every `ms` so countdowns and "3 min ago" stay right. */
+export function useNow(ms = 1000) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), ms);
+    return () => clearInterval(t);
+  }, [ms]);
+  return now;
+}
+
+export function ago(iso: string, now: number) {
+  const m = Math.floor((now - Date.parse(iso)) / 60_000);
+  if (m < 1) return 'just now';
+  if (m < 60) return `${m} min ago`;
+  if (m < 1440) return `${Math.floor(m / 60)} h ago`;
+  return `${Math.floor(m / 1440)} d ago`;
+}
+
+export function countdown(iso: string | null | undefined, now: number) {
+  const s = iso ? Math.ceil((Date.parse(iso) - now) / 1000) : 0;
+  if (s <= 0) return null;
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return h ? `${h}h ${String(m).padStart(2, '0')}m` : `${m}:${String(s % 60).padStart(2, '0')}`;
+}

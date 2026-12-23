@@ -1,16 +1,12 @@
 import { Module } from '@nestjs/common';
-import { BullModule } from '@nestjs/bull';
+import { LlmModule } from '../llm/llm.module';
+import { SimulationModule } from '../simulation/simulation.module';
+import { WorldModule } from '../world/world.module';
 import { CreaturesController } from './creatures.controller';
 import { CreaturesService } from './creatures.service';
-import { LLMModule } from '../llm/llm.module';
-import { MapModule } from '../map/map.module';
 
 @Module({
-  imports: [
-    BullModule.registerQueue({ name: 'llm-queue' }),
-    LLMModule,
-    MapModule,
-  ],
+  imports: [LlmModule, SimulationModule, WorldModule],
   controllers: [CreaturesController],
   providers: [CreaturesService],
   exports: [CreaturesService],

@@ -24,6 +24,8 @@ model User {
   createdAt    DateTime           @default(now())
   creature     Creature?
   reports      ModerationReport[]
+  likes        PlotLike[]
+  ratings      Rating[]
 }
 
 model Creature {
@@ -78,6 +80,8 @@ model Creature {
   biomes     Biome[]
   plot       Plot?
   assets     Asset[]
+  remixes    Remix[]
+  entries    Entry[]
   allies     Alliance[]  @relation("from")
   allyOf     Alliance[]  @relation("to")
 
@@ -201,8 +205,14 @@ model Plot {
   shapeVersion Int    @default(1)
   version    Int      @default(1)
   triangles  Int      @default(0)
+  /// Whose creation this started from, as it was called then: { plotId, slug, title, owner }
+  credit     Json?
+  /// Whether others may start from this one
+  remixable  Boolean  @default(true)
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
+  likes      PlotLike[]
+  remixedBy  Remix[]
   history    PlotVersion[]
   messages   BuildMessage[]
 
@@ -232,6 +242,7 @@ model PlotVersion {
   title     String
   parts     Json     @db.Json
   place     Json
+  credit    Json?
   createdAt DateTime @default(now())
 
   @@index([plotId, createdAt])
@@ -249,4 +260,69 @@ model BuildMessage {
   createdAt DateTime @default(now())
 
   @@index([plotId, createdAt])
+}
+
+model PlotLike {
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId    String
+  plot      Plot     @relation(fields: [plotId], references: [id], onDelete: Cascade)
+  plotId    String
+  createdAt DateTime @default(now())
+
+  @@id([userId, plotId])
+  @@index([plotId])
+}
+
+/// Remembers who started from what; counts each creature once
+model Remix {
+  plot       Plot     @relation(fields: [plotId], references: [id], onDelete: Cascade)
+  plotId     String
+  creature   Creature @relation(fields: [creatureId], references: [id], onDelete: Cascade)
+  creatureId String
+  createdAt  DateTime @default(now())
+
+  @@id([plotId, creatureId])
+}
+
+model Contest {
+  id         String    @id @default(uuid())
+  number     Int       @unique
+  theme      String
+  brief      String
+  startsAt   DateTime  @default(now())
+  buildUntil DateTime
+  voteUntil  DateTime
+  finishedAt DateTime?
+  entries    Entry[]
+}
+
+/// A frozen copy of a creation, so what people judge cannot change afterwards
+model Entry {
+  id         String   @id @default(uuid())
+  contest    Contest  @relation(fields: [contestId], references: [id], onDelete: Cascade)
+  contestId  String
+  creature   Creature @relation(fields: [creatureId], references: [id], onDelete: Cascade)
+  creatureId String
+  title      String
+  parts      Json     @db.Json
+  place      Json
+  shape      Bytes
+  score      Float?
+  votes      Int      @default(0)
+  rank       Int?
+  createdAt  DateTime @default(now())
+  ratings    Rating[]
+
+  @@unique([contestId, creatureId])
+  @@index([creatureId, rank])
+}
+
+model Rating {
+  entry   Entry  @relation(fields: [entryId], references: [id], onDelete: Cascade)
+  entryId String
+  user    User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId  String
+  stars   Int
+
+  @@id([entryId, userId])
 }

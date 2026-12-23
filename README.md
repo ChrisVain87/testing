@@ -26,6 +26,16 @@ Click any part to move, turn, resize, recolour, copy or remove it. Every step ca
 
 **Sharing:** the Share button copies a link that shows a preview picture in chats and opens straight at your creation.
 
+## Hearts, remixes and contests
+
+**Hearts:** one per player per creation, not for your own. The gallery sorts by them.
+
+**Remix:** copies a creation, files included, to your own site and credits the maker. What stood there comes back with Undo. Makers can switch this off for their site in the studio.
+
+**Contests** run by themselves, one after another: five days of building on a theme, two days of voting. You enter a frozen copy, which you can update until the voting starts. Remixes cannot be entered. During the voting nobody sees who made what or how it scores, everyone gets a different order, and only creatures that hatched before the voting began can judge. The result is the average number of stars, pulled towards the overall average while there are few votes. Winners get a medal and experience. When nobody enters, the theme stays open.
+
+The lengths are `CONTEST_BUILD_MINUTES` and `CONTEST_VOTE_MINUTES` in `backend/.env`; the themes are in `backend/src/contest/themes.ts`.
+
 ## Controls
 
 Drag to move around, right-drag or shift-drag to turn, scroll or pinch to zoom, WASD and Q/E on a keyboard, double-click to go somewhere. At a creation, dragging turns around it.
@@ -38,6 +48,7 @@ Drag to move around, right-drag or shift-drag to turn, scroll or pinch to zoom, 
 | `backend/src/build/design.ts` | What the model is told, and how its answer is read |
 | `backend/src/build/glb.ts`, `picture.ts` | Writes and strictly checks glTF; a small software renderer that gives the model eyes and makes previews |
 | `backend/src/build/templates.ts` | Eight hand-written designs, used by Instinct and the wild creatures |
+| `backend/src/contest` | The contest clock, entries, judging and prizes |
 | `backend/src/llm`, `simulation`, `world`, `realtime` | Creature plans, the 10 Hz simulation with A*, seeded terrain, sockets per map chunk |
 | `frontend/src/world` | Three.js: rolling land, water, sky, materials projected from three sides, the file importer |
 

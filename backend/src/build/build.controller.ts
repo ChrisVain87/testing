@@ -1,6 +1,6 @@
-import { BadRequestException, Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Put, Query, Req, Res, UseGuards } from '@nestjs/common';
 import { SkipThrottle, Throttle } from '@nestjs/throttler';
-import { IsArray, IsInt, IsOptional, IsString, IsUUID, Max, MaxLength, Min, MinLength } from 'class-validator';
+import { IsArray, IsBoolean, IsInt, IsOptional, IsString, IsUUID, Max, MaxLength, Min, MinLength } from 'class-validator';
 import type { Response } from 'express';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { raw } from 'express';
@@ -33,6 +33,12 @@ class ArrangeDto {
 class AddDto {
   @IsOptional() @IsString() @MaxLength(30) shelf?: string;
   @IsOptional() @IsUUID() asset?: string;
+}
+class RemixDto {
+  @IsUUID() plotId: string;
+}
+class RemixableDto {
+  @IsBoolean() on: boolean;
 }
 class TitleDto {
   @IsString()
@@ -79,6 +85,22 @@ export class BuildController {
   @Delete('files/:id')
   dropFile(@Req() req: Authed, @Param('id', ParseUUIDPipe) id: string) { return this.builds.dropAsset(req.user.id, id); }
 
+  @Post('remix')
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  remix(@Req() req: Authed, @Body() dto: RemixDto) { return this.builds.remix(req.user.id, dto.plotId); }
+
+  @Patch('remixable')
+  remixable(@Req() req: Authed, @Body() dto: RemixableDto) { return this.builds.setRemixable(req.user.id, dto.on); }
+
+  @Get('likes')
+  likes(@Req() req: Authed) { return this.builds.likedBy(req.user.id); }
+
+  @Put('likes/:plotId')
+  like(@Req() req: Authed, @Param('plotId', ParseUUIDPipe) id: string) { return this.builds.like(req.user.id, id, true); }
+
+  @Delete('likes/:plotId')
+  unlike(@Req() req: Authed, @Param('plotId', ParseUUIDPipe) id: string) { return this.builds.like(req.user.id, id, false); }
+
   @Post('undo')
   @HttpCode(200)
   undo(@Req() req: Authed) { return this.builds.undo(req.user.id); }
@@ -92,7 +114,7 @@ export class BuildController {
 
 const SCENERY = gzipSync(LANDSCAPE);
 /** Stored gzipped, so pass it on as it is. */
-const sendGlb = (res: Response, zipped: Buffer, cache: string) =>
+export const sendGlb = (res: Response, zipped: Buffer, cache: string) =>
   void res.set({ 'Content-Type': 'model/gltf-binary', 'Content-Encoding': 'gzip', 'Cache-Control': cache }).send(zipped);
 /** Reads an uploaded model into memory; everything else keeps the small default limit. */
 export const readModel = raw({ type: 'model/gltf-binary', limit: MAX_FILE });
@@ -104,7 +126,7 @@ export class PlotsController {
   constructor(private readonly builds: BuildService) {}
 
   @Get()
-  gallery() { return this.builds.gallery(); }
+  gallery(@Query('sort') sort?: string) { return this.builds.gallery(sort === 'new' ? 'new' : 'loved'); }
 
   @Get('shelf')
   shelf() { return Object.keys(SHELF); }

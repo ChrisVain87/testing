@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { api } from '../net/api';
-import { go, leave, openStudio, share, toast, useGame, view } from '../state';
-import type { BuildView, Estimate, Placement } from '../types';
+import { go, heart, leave, openStudio, remix, share, visitSlug, toast, useGame, view } from '../state';
+import type { BuildView, Contest, Estimate, Placement } from '../types';
 import { ACCEPT } from '../world/formats';
 import type { Tool } from '../world/view';
-import { Icon, Note, Portrait } from './bits';
+import { countdown, Icon, Medals, Note, Portrait, useNow } from './bits';
 
 const LEVELS = [
   { name: 'Sketch', text: 'One go' },
@@ -246,6 +246,7 @@ function Workshop() {
           <button role="tab" aria-selected={tab === 'ask'} onClick={() => setTab('ask')}>Ask</button>
           <button role="tab" aria-selected={tab === 'hands'} onClick={() => setTab('hands')}>By hand</button>
         </div>
+        <Status run={run} />
         <Ask />
       </section>
       <Hands run={run} />
@@ -260,21 +261,70 @@ function Workshop() {
   );
 }
 
+/** Where this creation came from, whether others may use it, and the running contest. */
+function Status({ run }: { run: (work: () => Promise<BuildView>) => Promise<BuildView | null> }) {
+  const { site, contest } = useGame();
+  const [busy, setBusy] = useState(false);
+  const now = useNow(30_000);
+  const p = site!.plot;
+  const enter = async (work: () => Promise<Contest>, done: string) => {
+    setBusy(true);
+    try { useGame.setState({ contest: await work() }); toast(done, 'good'); } catch (e) { toast((e as Error).message, 'bad'); } finally { setBusy(false); }
+  };
+  const open = contest?.stage === 'building' ? contest : null;
+  return (
+    <div className="status">
+      {p.credit && <p>Started from <button className="link" onClick={() => void visitSlug(p.credit!.slug)}>{p.credit.title}</button> by {p.credit.owner}</p>}
+      {open && !p.credit && (
+        <div className="theme">
+          <div><small>Contest, {countdown(open.buildUntil, now) ?? 'closing'} left</small><b>{open.theme}</b></div>
+          {open.mine
+            ? <button className="btn small ghost" disabled={busy} onClick={() => void enter(api.enterContest, 'Your entry is up to date')}>Update entry</button>
+            : <button className="btn small" disabled={busy || site!.busy || !site!.parts.length} onClick={() => void enter(api.enterContest, 'You are in! You can update your entry until the voting starts')}>Enter</button>}
+        </div>
+      )}
+      <label className="check"><input type="checkbox" checked={p.remixable} onChange={(e) => { const on = e.target.checked; void run(() => api.remixable(on)); }} />Others may remix this</label>
+    </div>
+  );
+}
+
 export function Visit() {
-  const { visiting: p, me } = useGame();
+  const { visiting: p, me, likes } = useGame();
+  const [sure, setSure] = useState(false);
+  const [report, setReport] = useState(false);
+  const id = p?.id;
+  useEffect(() => { setSure(false); setReport(false); }, [id]);
   if (!p) return null;
   const mine = p.creatureId === me?.id;
+  const loved = likes.has(p.id);
   return (
     <div className="hud">
       <section className="plaque">
         <h2>{p.title}</h2>
-        <p>Made by {p.owner}</p>
-        <div className="row">
-          {me ? <button className="btn" onClick={openStudio}>{mine ? 'Keep building' : 'Build my own'}</button>
-            : <button className="btn" onClick={() => go('auth')}>Build your own</button>}
-          <button className="btn ghost" onClick={() => share(p)}><Icon name="share" size={19} /> Share</button>
-          <button className="btn ghost" onClick={leave}>{me ? 'Back' : 'Look around'}</button>
-        </div>
+        <p>Made by {p.owner} <Medals won={p.medals} /></p>
+        {p.credit && <p className="from">Started from <button className="link" onClick={() => void visitSlug(p.credit!.slug)}>{p.credit.title}</button> by {p.credit.owner}</p>}
+        {sure ? (
+          <>
+            <p className="from">This puts a copy on your own site, in place of what is there now. Undo brings that back.</p>
+            <div className="row">
+              <button className="btn" onClick={() => void remix(p)}>Remix it</button>
+              <button className="btn ghost" onClick={() => setSure(false)}>Never mind</button>
+            </div>
+          </>
+        ) : (
+          <div className="row">
+            {!mine && <button className="btn ghost heart" aria-pressed={loved} aria-label={loved ? 'Take back your heart' : 'Give a heart'} onClick={() => void heart(p)}><Icon name="heart" size={21} /> {p.likes}</button>}
+            {mine ? <button className="btn" onClick={openStudio}>Keep building</button>
+              : !me ? <button className="btn" onClick={() => go('auth')}>Build your own</button>
+                : p.remixable && p.triangles > 0 ? <button className="btn" onClick={() => setSure(true)}><Icon name="remix" size={19} /> Remix{p.remixes ? ` (${p.remixes})` : ''}</button>
+                  : <button className="btn" onClick={openStudio}>Build my own</button>}
+            <button className="btn ghost" onClick={() => share(p)}><Icon name="share" size={19} /> Share</button>
+            <button className="btn ghost" onClick={leave}>{me ? 'Back' : 'Look around'}</button>
+          </div>
+        )}
+        {me && !mine && !p.wild && (report
+          ? <button className="link small" onClick={() => api.report(p.creatureId, `Creation ${p.slug}: inappropriate`).then(() => { toast('Thanks, reported'); setReport(false); }, (e) => toast(e.message, 'bad'))}>Yes, report this as inappropriate or stolen</button>
+          : <button className="link small" onClick={() => setReport(true)}>Report</button>)}
       </section>
     </div>
   );

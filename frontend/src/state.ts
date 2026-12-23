@@ -1,11 +1,11 @@
 import { create } from 'zustand';
 import { api, getToken, setTokens, type Tokens } from './net/api';
 import { reconnect, socket } from './net/socket';
-import type { BuildMessage, BuildView, CreatureView, Me, User, PlotInfo, Vitals, WorldEvent } from './types';
+import type { BuildMessage, BuildView, Contest, CreatureView, Me, User, PlotInfo, Vitals, WorldEvent } from './types';
 import type { TileInfo, WorldView } from './world/view';
 
-export type Panel = 'prompt' | 'journal' | 'news' | 'ranking' | 'biomes' | 'gallery' | 'settings' | null;
-export type Phase = 'loading' | 'landing' | 'auth' | 'create' | 'game' | 'studio' | 'visit';
+export type Panel = 'prompt' | 'journal' | 'news' | 'ranking' | 'contest' | 'gallery' | 'settings' | null;
+export type Phase = 'loading' | 'landing' | 'auth' | 'create' | 'game' | 'studio' | 'visit' | 'judge';
 interface Toast { id: number; text: string; tone: 'good' | 'bad' | 'info' }
 
 interface State {
@@ -22,12 +22,17 @@ interface State {
   stage: string;
   /** A creation you are looking at */
   visiting: PlotInfo | null;
+  /** Creations you gave a heart */
+  likes: Set<string>;
+  contest: Contest | null;
+  /** The contest entries you are walking past, and which one is on stage */
+  show: { contest: Contest; at: number } | null;
   toasts: Toast[];
   online: boolean;
 }
 
 export const useGame = create<State>(() => ({
-  phase: 'loading', user: null, me: null, panel: null, selected: null, tile: null, following: null, site: null, stage: '', visiting: null,
+  phase: 'loading', user: null, me: null, panel: null, selected: null, tile: null, following: null, site: null, stage: '', visiting: null, likes: new Set(), contest: null, show: null,
   feed: [], toasts: [], online: true,
 }));
 const set = useGame.setState;
@@ -60,12 +65,17 @@ async function enter(user: User) {
 export function play(me: Me) {
   set((s) => ({ me, user: s.user && { ...s.user, hasCreature: true } }));
   go('game');
+  void loadMine();
   reconnect();
   view?.setMine(me.id);
   view?.follow(me.id, me);
 }
 
+const loadMine = () => Promise.all([api.likes().then((l) => set({ likes: new Set(l) })), loadContest()]).catch(() => {});
+export const loadContest = () => api.contest().then((contest) => set({ contest })).catch(() => {});
+
 export async function boot() {
+  void loadContest();
   api.events().then((feed) => set({ feed })).catch(() => {});
   const slug = new URLSearchParams(location.search).get('plot');
   if (slug) {
@@ -74,7 +84,7 @@ export async function boot() {
       const [plot, user] = await Promise.all([api.plot(slug), getToken() ? api.user().catch(() => null) : null]);
       const me = user?.hasCreature ? await api.me().catch(() => null) : null;
       set({ user, me });
-      if (me) { reconnect(); view?.setMine(me.id); }
+      if (me) { void loadMine(); reconnect(); view?.setMine(me.id); }
       return visit(plot);
     } catch (e) {
       toast((e as Error).message, 'bad');
@@ -94,10 +104,11 @@ export function visit(plot: PlotInfo) {
   set({ visiting: plot });
   view?.visit(plot);
 }
+export const visitSlug = (slug: string) => api.plot(slug).then(visit, (e) => toast(e.message, 'bad'));
 /** Back to wherever you belong: your creature, or the front page. */
 export function leave() {
   const { me, user } = get();
-  set({ visiting: null, site: null });
+  set({ visiting: null, site: null, show: null });
   if (me) { go('game'); goHome(); } else { go(user ? 'create' : 'landing'); view?.spectate(); }
 }
 export async function openStudio() {
@@ -110,6 +121,62 @@ export async function openStudio() {
     toast((e as Error).message, 'bad');
   }
 }
+/** Walk past the entries of a contest, one at a time. */
+export async function openShow(contest: Contest | string, at = 0) {
+  try {
+    const c = typeof contest === 'string' ? await api.contestById(contest) : contest;
+    if (!c.entries.length) return;
+    go('judge');
+    set({ show: { contest: c, at } });
+    view?.exhibit(c.entries[at].id);
+  } catch (e) {
+    toast((e as Error).message, 'bad');
+  }
+}
+export function step(by: number) {
+  const { show } = get();
+  if (!show) return;
+  const n = show.contest.entries.length;
+  const at = (show.at + by + n) % n;
+  set({ show: { ...show, at } });
+  view?.exhibit(show.contest.entries[at].id);
+}
+export async function rate(stars: number) {
+  const { show, contest } = get();
+  if (!show) return;
+  const e = show.contest.entries[show.at];
+  const mark = (c: Contest): Contest => ({ ...c, entries: c.entries.map((x) => (x.id === e.id ? { ...x, stars } : x)) });
+  try {
+    await api.rate(e.id, stars);
+    set((s) => ({ show: s.show && { ...s.show, contest: mark(s.show.contest) }, contest: contest && contest.id === show.contest.id ? mark(contest) : s.contest }));
+  } catch (err) {
+    toast((err as Error).message, 'bad');
+  }
+}
+export async function heart(p: PlotInfo) {
+  if (!get().user) return go('auth');
+  const on = !get().likes.has(p.id);
+  const flip = (add: boolean) => set((s) => { const likes = new Set(s.likes); if (add) likes.add(p.id); else likes.delete(p.id); return { likes }; });
+  flip(on);
+  try {
+    const { likes } = await api.like(p.id, on);
+    set((s) => (s.visiting?.id === p.id ? { visiting: { ...s.visiting, likes } } : s));
+  } catch (e) {
+    flip(!on);
+    toast((e as Error).message, 'bad');
+  }
+}
+/** Start from somebody else's creation, on your own site. */
+export async function remix(p: PlotInfo) {
+  try {
+    await api.remix(p.id);
+    await openStudio();
+    toast(`Yours to change now. ${p.owner} is credited`, 'good');
+  } catch (e) {
+    toast((e as Error).message, 'bad');
+  }
+}
+
 export const refreshSite = () => api.site().then((site) => set((s) => (s.site ? { site } : s))).catch(() => {});
 export const shareLink = (p: PlotInfo) => `${location.origin}/c/${p.slug}`;
 export async function share(p: PlotInfo) {
@@ -128,7 +195,7 @@ export async function signIn(session: Tokens & { user: User }) {
 
 export function signOut() {
   setTokens(null);
-  set({ user: null, me: null });
+  set({ user: null, me: null, likes: new Set() });
   go('landing');
   reconnect();
   view?.setMine(null);
@@ -165,5 +232,9 @@ socket.on('plan', (p: { ok: boolean; reason?: string }) => {
     set((s) => (s.me ? { me: { ...s.me, planError: p.reason ?? null, promptCooldownEndsAt: null } } : s));
   }
 });
+socket.on('contest', loadContest);
+socket.on('plot', ({ plot }: { plot: PlotInfo }) => set((s) => ({
+  ...(s.visiting?.id === plot.id && { visiting: plot }), ...(s.site?.plot.id === plot.id && { site: { ...s.site, plot } }),
+})));
 socket.on('connect', () => set({ online: true }));
 socket.on('disconnect', (why) => { if (why !== 'io client disconnect') set({ online: false }); });

@@ -483,6 +483,13 @@ const OPS: Record<string, (c: Ctx, o: Op) => void> = {
 };
 export const OP_NAMES = Object.keys(OPS);
 
+/** Every uploaded file a design uses; the answer replaces the id. */
+export function mapModels(parts: Parts, change: (id: string) => string): Parts {
+  const walk = (ops: unknown): unknown => (Array.isArray(ops) ? ops.map((o) => (o && typeof o === 'object' && !Array.isArray(o)
+    ? { ...o, ...((o as Op).op === 'model' && typeof (o as Op).id === 'string' && { id: change((o as Op).id as string) }), ...('ops' in o && { ops: walk((o as Op).ops) }) } : o)) : ops);
+  return Object.fromEntries(Object.entries(parts).map(([k, ops]) => [k, walk(ops) as Op[]]));
+}
+
 const mat = (c: Ctx, o: Op, fallback = 'matte') => surfaceOf(o.mat ?? o.color, (n) => c.notes.add(n), fallback);
 
 function nested(c: Ctx, o: Op, m: THREE.Matrix4) {

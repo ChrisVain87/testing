@@ -131,6 +131,15 @@ export class SimulationService implements OnApplicationBootstrap, OnApplicationS
     this.interrupt(b);
   }
 
+  /** Good news about a creature, for everyone to read. */
+  celebrate(id: string, type: string, text: string, xp = 0) {
+    const b = this.bodies.get(id);
+    if (!b) return;
+    if (xp) this.gain(b, xp);
+    this.announce(b, type, text);
+    this.remember(b, text[0].toUpperCase() + text.slice(1), 'social', 8);
+  }
+
   /** Send a creature to a building site and keep it busy there, then let it pick up its plan again. */
   work(id: string, site: { cx: number; cy: number }, title: string) {
     const b = this.bodies.get(id);

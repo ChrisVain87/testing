@@ -8,11 +8,28 @@ import { FLORA, INSET, SURFACE, UNIT, groundAt, heightOf, inPlot, meshChunk } fr
 import { landMaterial, lookOf, surface, waterMaterial } from './materials';
 import { PlotView, loader, type PartView } from './plots';
 import { Sky } from './sky';
-import { CHUNK, TERRAIN, chunkOf, css, mod } from './terrain';
+import { CHUNK, SEA, TERRAIN, chunkOf, css, mod } from './terrain';
 
 interface Actor {
   view: CreatureView; x: number; y: number; h: number; seen: number; hop: number; speed: number; facing: number; blinkAt: number;
   mesh: THREE.Mesh; shadow: THREE.Mesh; hidden: boolean; checkAt: number; label: HTMLDivElement; bubble: HTMLDivElement | null; bubbleUntil: number;
+}
+function makeIsland(): THREE.Group {
+  const g = new THREE.Group();
+  const look = (color: number, pattern: string) => surface({ color: new THREE.Color(color), rough: 1, metal: 0, pattern, alpha: 1, glow: 0 });
+  const rock: [number, number][] = [[0, -34], [3, -31], [7, -22], [13, -15], [21, -8], [27.4, -3], [28.4, -1.2]];
+  const lawn: [number, number][] = [[28.4, -1.3], [28.9, -0.7], [28.2, -0.12], [0, -0.06]];
+  for (const [profile, m] of [[rock, look(0x9a8577, 'rock')], [lawn, look(0x6d9f4a, 'grass')]] as const) {
+    const geo = new THREE.LatheGeometry(profile.map(([x, y]) => new THREE.Vector2(x, y)), 72);
+    const p = geo.getAttribute('position');
+    // Rough it up below the grass, or it looks turned on a lathe
+    for (let i = 0; i < p.count; i++) { const [x, y, z] = [p.getX(i), p.getY(i), p.getZ(i)]; if (y > -1.4) continue; const k = 1 + Math.sin(Math.atan2(z, x) * 5 + y * 0.3) * 0.08 + Math.sin(Math.atan2(z, x) * 11 - y * 0.5) * 0.05; p.setXYZ(i, x * k, y, z * k); }
+    geo.computeVertexNormals();
+    const mesh = new THREE.Mesh(geo, m);
+    mesh.receiveShadow = true;
+    g.add(mesh);
+  }
+  return g;
 }
 export interface TileInfo { x: number; y: number; name: string; color: number; invented: boolean; owner?: string; structure?: { type: string; name: string | null } }
 export type Tool = 'translate' | 'rotate' | 'scale';
@@ -184,7 +201,39 @@ export class WorldView {
     this.flight = { x0: this.x, y0: this.y, l0: this.lift, x1: x, y1: y, l1: lift, d0: this.dist, d1: dist, t: 0, dur: Math.min(2.8, 0.8 + d / 130) };
   }
   private release() { this.tour = false; this.flight = null; if (this.followId) { this.followId = null; this.onFollow(null); } }
-  private leaveSite() { this.choose(null); this.site = null; this.studio = this.spin = this.fence.visible = false; }
+  /** Show something on a floating island above the clouds, so every contest entry gets the same stage. */
+  exhibit(id: string) {
+    this.release();
+    this.clearStage();
+    const [cx, cy] = [chunkOf(this.x), chunkOf(this.y)];
+    const ground = SEA + 6.5 * 132;
+    const info = { id, cx, cy, ground, version: 1, title: '' } as PlotInfo;
+    const v = new PlotView(info, `/contests/entries/${id}`);
+    v.onChange = () => { if (this.stage?.view === v) this.launch(this.x, this.y, this.fit() * 1.18, heightOf(ground) + clamp(v.height * UNIT * 0.4, 4, 15)); };
+    this.plots.set(id, v);
+    this.island ??= makeIsland();
+    this.island.position.copy(v.group.position);
+    this.scene.add(v.group, this.island);
+    this.stage = { id, view: v };
+    this.site = info;
+    this.studio = this.fence.visible = false;
+    this.spin = !reduced();
+    this.goalPitch = 0.34;
+    void v.sync(info);
+    // Rise straight up the first time; from one entry to the next the camera stays where it is
+    if (this.lift < 60) this.launch(cx * CHUNK + CHUNK / 2, cy * CHUNK + CHUNK / 2, this.fit() * 1.18, heightOf(ground) + 9);
+  }
+  private stage: { id: string; view: PlotView } | null = null;
+  private island: THREE.Group | null = null;
+  private clearStage() {
+    if (!this.stage) return;
+    this.stage.view.dispose();
+    this.plots.delete(this.stage.id);
+    this.island?.removeFromParent();
+    this.stage = null;
+  }
+
+  private leaveSite() { this.clearStage(); this.choose(null); this.site = null; this.studio = this.spin = this.fence.visible = false; }
 
   flyTo(x: number, y: number) { this.leaveSite(); this.release(); this.goalPitch = 0.78; this.launch(x, y, 46); }
   follow(id: string, at: { x: number; y: number }) {
@@ -198,6 +247,7 @@ export class WorldView {
   spectate() { this.leaveSite(); this.followId = null; this.tour = true; this.tourUntil = 0; }
   /** Circle around a creation. In the studio you hold the camera; on a visit it turns slowly by itself. */
   visit(p: PlotInfo, studio = false) {
+    this.clearStage();
     this.release();
     this.choose(null);
     this.site = p;
@@ -661,6 +711,8 @@ export class WorldView {
     if (this.tour && this.w > 860) this.camera.setViewOffset(this.w, this.h, -this.w * 0.2, 0, this.w, this.h);
     // In the studio, centre the creation in the space beside the panel (or above it on a phone)
     else if (this.studio) this.camera.setViewOffset(this.w, this.h, this.w > 860 ? -183 : 0, this.w > 860 ? 24 : this.h * 0.2, this.w, this.h);
+    // On a visit the title card sits below, so lift the picture a little
+    else if (this.site) this.camera.setViewOffset(this.w, this.h, 0, this.h * 0.13, this.w, this.h);
     else this.camera.clearViewOffset();
     this.camera.updateMatrixWorld();
     this.sky.update(target, this.dist, now / 1000);
@@ -779,7 +831,7 @@ export class WorldView {
       const s = this.project(a.x + 0.5, a.h, a.y + 0.5);
       const top = this.project(a.x + 0.5, a.h + tall, a.y + 0.5);
       if (now > a.checkAt) { a.checkAt = now + 220 + Math.random() * 120; a.hidden = this.behindBuilding(a.x + 0.5, a.h + 1.6, a.y + 0.5); }
-      const off = a.hidden || !s || !top || s.x < -120 || s.x > this.w + 120 || s.y < -40 || s.y > this.h + 160;
+      const off = !!this.stage || a.hidden || !s || !top || s.x < -120 || s.x > this.w + 120 || s.y < -40 || s.y > this.h + 160;
       a.label.style.display = off || (studio && v.id !== this.mineId) || (away > 75 && v.id !== this.mineId) ? 'none' : '';
       if (s) a.label.style.transform = `translate(${s.x.toFixed(1)}px, ${(s.y + 5).toFixed(1)}px) translateX(-50%)`;
       if (a.bubble) {
@@ -794,7 +846,7 @@ export class WorldView {
       if (!tag) continue;
       const [cx, cy] = [p.info.cx * CHUNK + 32, p.info.cy * CHUNK + 32];
       const s = this.project(cx, heightOf(p.info.ground) + p.height * UNIT + 3.5, cy);
-      const show = s && !this.tour && this.site?.id !== p.info.id && !studio && p.info.version > 1 && Math.hypot(cx - this.x, cy - this.y) < 120;
+      const show = s && !this.stage && !this.tour && this.site?.id !== p.info.id && !studio && p.info.version > 1 && Math.hypot(cx - this.x, cy - this.y) < 120;
       tag.style.display = show ? '' : 'none';
       if (!show) continue;
       if (tag.textContent !== p.info.title) tag.textContent = p.info.title;

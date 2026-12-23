@@ -1,6 +1,7 @@
 import { InjectQueue } from '@nestjs/bullmq';
-import { BadRequestException, ConflictException, Injectable, NotFoundException, OnApplicationBootstrap } from '@nestjs/common';
-import type { Plot, Prisma } from '@prisma/client';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, OnApplicationBootstrap } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import type { Plot } from '@prisma/client';
 import { Queue } from 'bullmq';
 import { randomBytes } from 'crypto';
 import * as THREE from 'three';
@@ -8,13 +9,13 @@ import { gzipSync } from 'zlib';
 import { isClean, label } from '../common/text';
 import { PrismaService } from '../database/prisma.service';
 import { SimulationService } from '../simulation/simulation.service';
-import { plotInfo, PlotInfo, WorldService } from '../world/world.service';
+import { Credit, plotInfo, PlotInfo, WorldService } from '../world/world.service';
 import { AssetInfo, estimate, Place, Placement } from './design';
 import { BadFile, readGlb, Tri, writeGlb } from './glb';
 import { toColor } from './materials';
 import { SHELF } from './models';
 import { render, Side } from './picture';
-import { build, Part, Parts } from './shapes';
+import { build, mapModels, Part, Parts } from './shapes';
 import { PALETTES, TEMPLATES } from './templates';
 
 const KEEP_VERSIONS = 40;
@@ -117,7 +118,7 @@ export class BuildService implements OnApplicationBootstrap {
   }
 
   /** Save new content, model it, and tell everyone who can see the plot. */
-  async write(p: Plot, next: { parts?: Parts; place?: Place; title?: string }) {
+  async write(p: Plot, next: { parts?: Parts; place?: Place; title?: string; credit?: Credit | null }) {
     const parts = next.parts ?? (p.parts as unknown as Parts);
     const place = Object.fromEntries(Object.entries(next.place ?? (p.place as unknown as Place)).filter(([k]) => Object.hasOwn(parts, k)));
     const made = next.parts ? build(parts) : null;
@@ -125,21 +126,23 @@ export class BuildService implements OnApplicationBootstrap {
       where: { id: p.id },
       data: {
         place: place as unknown as Prisma.InputJsonObject, title: next.title ?? p.title, version: { increment: 1 },
-        ...(made && { parts: parts as unknown as Prisma.InputJsonObject, shape: gzipSync(writeGlb(made.parts)), triangles: made.triangles, shapeVersion: { increment: 1 } }),
+        ...(next.credit !== undefined && { credit: (next.credit as unknown as Prisma.InputJsonObject) ?? Prisma.DbNull }),
+        ...(made && { parts: parts as unknown as Prisma.InputJsonObject, shape: gzipSync(writeGlb(made.parts)), // Uploaded files count too, so a site with only those is not taken for empty
+          triangles: made.triangles + made.parts.reduce((n, q) => n + q.models.length, 0), shapeVersion: { increment: 1 } }),
       },
     });
-    this.world.updatePlot(this.infoOf(saved), { title: saved.title, version: saved.version, triangles: saved.triangles });
+    this.world.updatePlot(this.infoOf(saved), { title: saved.title, version: saved.version, triangles: saved.triangles, credit: saved.credit as unknown as Credit | null, updated: Date.now() });
     return { plot: saved, notes: made?.notes ?? [] };
   }
 
   async snapshot(p: Plot) {
-    await this.prisma.plotVersion.create({ data: { plotId: p.id, title: p.title, parts: p.parts as object, place: p.place as object } });
+    await this.prisma.plotVersion.create({ data: { plotId: p.id, title: p.title, parts: p.parts as object, place: p.place as object, credit: (p.credit as object) ?? Prisma.DbNull } });
     const old = await this.prisma.plotVersion.findMany({ where: { plotId: p.id }, orderBy: { createdAt: 'desc' }, skip: KEEP_VERSIONS, select: { id: true } });
     if (old.length) await this.prisma.plotVersion.deleteMany({ where: { id: { in: old.map((o) => o.id) } } });
   }
 
   /** Change the current state by hand. Every step can be undone. */
-  private async change(ownerId: string, edit: (parts: Parts, place: Place) => { parts?: Parts; place?: Place }) {
+  private async change(ownerId: string, edit: (parts: Parts, place: Place) => { parts?: Parts; place?: Place; credit?: null }) {
     const { id } = await this.mine(ownerId);
     await this.exclusive(id, async () => {
       const p = await this.prisma.plot.findUniqueOrThrow({ where: { id } });
@@ -222,7 +225,7 @@ export class BuildService implements OnApplicationBootstrap {
   remove = (ownerId: string, part: string) => this.change(ownerId, (parts, place) => { delete parts[part]; delete place[part]; return { parts, place }; });
   clear = async (ownerId: string) => {
     if (this.busy.has((await this.mine(ownerId)).id)) throw new ConflictException('Wait until your builder is finished');
-    return this.change(ownerId, () => ({ parts: {}, place: {} }));
+    return this.change(ownerId, () => ({ parts: {}, place: {}, credit: null }));
   };
 
   async undo(ownerId: string) {
@@ -234,7 +237,7 @@ export class BuildService implements OnApplicationBootstrap {
       const p = await this.prisma.plot.findUniqueOrThrow({ where: { id } });
       // Moving a part back does not need new geometry
       const same = JSON.stringify(last.parts) === JSON.stringify(p.parts);
-      await this.write(p, { ...(!same && { parts: last.parts as unknown as Parts }), place: last.place as unknown as Place, title: last.title });
+      await this.write(p, { ...(!same && { parts: last.parts as unknown as Parts }), place: last.place as unknown as Place, title: last.title, credit: last.credit as unknown as Credit | null });
       await this.prisma.plotVersion.delete({ where: { id: last.id } });
     });
     return this.view(ownerId);
@@ -246,6 +249,71 @@ export class BuildService implements OnApplicationBootstrap {
     const p = await this.mine(ownerId);
     await this.prisma.plot.update({ where: { id: p.id }, data: { title } });
     this.world.updatePlot(this.infoOf(p), { title });
+    return this.view(ownerId);
+  }
+
+  // ── Hearts and remixes ────────────────────────────────────
+
+  async like(userId: string, plotId: string, on: boolean) {
+    const info = this.world.plotById(plotId);
+    if (!info) throw new NotFoundException('This creation no longer exists');
+    const own = await this.prisma.plot.count({ where: { id: plotId, creature: { ownerId: userId } } });
+    if (own) throw new BadRequestException('Lovely, but you cannot give your own work a heart');
+    if (on) await this.prisma.plotLike.createMany({ data: { userId, plotId }, skipDuplicates: true });
+    else await this.prisma.plotLike.deleteMany({ where: { userId, plotId } });
+    this.world.updatePlot(info, { likes: await this.prisma.plotLike.count({ where: { plotId } }) });
+    return { likes: info.likes, liked: on };
+  }
+  likedBy = async (userId: string) => (await this.prisma.plotLike.findMany({ where: { userId }, select: { plotId: true } })).map((l) => l.plotId);
+
+  /** Copy somebody's creation to your own site, with credit. What stood there can be brought back with undo. */
+  async remix(ownerId: string, sourceId: string) {
+    const mine = await this.mine(ownerId);
+    const from = this.world.plotById(sourceId);
+    const source = await this.prisma.plot.findUnique({ where: { id: sourceId } });
+    if (!from || !source) throw new NotFoundException('This creation no longer exists');
+    if (source.id === mine.id) throw new BadRequestException('This is already yours');
+    if (!source.remixable) throw new ForbiddenException('The maker prefers to keep this one to themselves');
+    if (!Object.keys(source.parts as object).length) throw new BadRequestException('There is nothing here to remix yet');
+    if (this.busy.has(mine.id)) throw new ConflictException('Wait until your builder is finished');
+
+    // Files come along as your own copies, so they keep working whatever the maker does later
+    const wanted = new Set<string>();
+    mapModels(source.parts as unknown as Parts, (id) => { wanted.add(id); return id; });
+    const files = await this.prisma.asset.findMany({ where: { id: { in: [...wanted] } } });
+    const have = await this.prisma.asset.findMany({ where: { creatureId: mine.creatureId }, select: { id: true, name: true, bytes: true, triangles: true } });
+    const ids = new Map<string, string>();
+    const missing = files.filter((f) => {
+      const same = have.find((h) => h.name === f.name && h.bytes === f.bytes && h.triangles === f.triangles);
+      if (same) ids.set(f.id, same.id);
+      return !same;
+    });
+    if (have.length + missing.length > MAX_ASSETS) throw new BadRequestException(`This uses ${missing.length} files and you can keep ${MAX_ASSETS}. Remove some of yours first`);
+    for (const f of missing) {
+      const { id } = await this.prisma.asset.create({ data: { creatureId: mine.creatureId, name: f.name, data: f.data, bytes: f.bytes, triangles: f.triangles, size: f.size }, select: { id: true } });
+      ids.set(f.id, id);
+    }
+
+    await this.exclusive(mine.id, async () => {
+      const now = await this.prisma.plot.findUniqueOrThrow({ where: { id: mine.id } });
+      await this.snapshot(now);
+      await this.write(now, {
+        parts: mapModels(source.parts as unknown as Parts, (id) => ids.get(id) ?? id), place: source.place as unknown as Place, title: `${source.title.slice(0, 33)} remix`.replace(/( remix)+$/, ' remix'),
+        credit: { plotId: source.id, slug: source.slug, title: source.title, owner: from.owner },
+      });
+    });
+    const { count } = await this.prisma.remix.createMany({ data: { plotId: source.id, creatureId: mine.creatureId }, skipDuplicates: true });
+    if (count) {
+      this.world.updatePlot(from, { remixes: await this.prisma.remix.count({ where: { plotId: source.id } }) });
+      this.sim.celebrate(mine.creatureId, 'remix', `started a remix of ${source.title} by ${from.owner}`);
+    }
+    return this.view(ownerId);
+  }
+
+  async setRemixable(ownerId: string, remixable: boolean) {
+    const p = await this.mine(ownerId);
+    await this.prisma.plot.update({ where: { id: p.id }, data: { remixable } });
+    this.world.updatePlot(this.infoOf(p), { remixable });
     return this.view(ownerId);
   }
 
@@ -268,6 +336,8 @@ export class BuildService implements OnApplicationBootstrap {
   async dropAsset(ownerId: string, id: string) {
     const p = await this.mine(ownerId);
     if (JSON.stringify(p.parts).includes(id)) throw new ConflictException('This file is part of your creation. Remove it there first');
+    const entries = await this.prisma.entry.findMany({ where: { creatureId: p.creatureId }, select: { parts: true } });
+    if (entries.some((e) => JSON.stringify(e.parts).includes(id))) throw new ConflictException('This file is part of something you entered in a contest');
     await this.prisma.asset.deleteMany({ where: { id, creatureId: p.creatureId } });
     return this.view(ownerId);
   }
@@ -292,9 +362,10 @@ export class BuildService implements OnApplicationBootstrap {
   }
 
   async bySlug(slug: string) {
-    const p = await this.prisma.plot.findUnique({ where: { slug }, include: { creature: true } });
-    if (!p) throw new NotFoundException('This creation no longer exists');
-    return plotInfo(p);
+    const p = await this.prisma.plot.findUnique({ where: { slug }, select: { id: true } });
+    const info = p && this.world.plotById(p.id);
+    if (!info) throw new NotFoundException('This creation no longer exists');
+    return info;
   }
 
   /** Everything on the site as plain triangles, with files and hand adjustments in place. */
@@ -345,5 +416,8 @@ export class BuildService implements OnApplicationBootstrap {
     return png;
   }
 
-  gallery = () => [...this.world.plots.values()].filter((p) => p.version > 1).sort((a, b) => +a.wild - +b.wild || b.version - a.version).slice(0, 60);
+  gallery(sort: 'loved' | 'new') {
+    const rank = sort === 'new' ? (p: PlotInfo) => p.updated : (p: PlotInfo) => p.likes * 1e14 + p.remixes * 1e13 + (p.wild ? 0 : p.updated);
+    return [...this.world.plots.values()].filter((p) => p.triangles > 0).sort((a, b) => rank(b) - rank(a)).slice(0, 60);
+  }
 }

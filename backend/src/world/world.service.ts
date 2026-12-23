@@ -29,7 +29,11 @@ interface Chunk {
 export interface PlotInfo {
   id: string; slug: string; title: string; cx: number; cy: number; ground: number; version: number; triangles: number;
   creatureId: string; owner: string; color: number; wild: boolean;
+  likes: number; remixes: number; remixable: boolean; credit: Credit | null; updated: number;
+  /** Gold, silver and bronze won in contests */
+  medals: [number, number, number];
 }
+export interface Credit { plotId: string; slug: string; title: string; owner: string }
 /** A plot covers this many tiles in from each edge of its chunk; 64 units of 3/4 tile. */
 export const PLOT_INSET = 8;
 const onPlotTile = (v: number) => { const m = mod(v, CHUNK); return m >= PLOT_INSET && m < CHUNK - PLOT_INSET; };
@@ -39,6 +43,7 @@ export interface PaintTile { x: number; y: number }
 export const plotInfo = (p: Omit<Plot, 'shape' | 'parts' | 'place'> & { creature: Creature }): PlotInfo => ({
   id: p.id, slug: p.slug, title: p.title, cx: p.chunkX, cy: p.chunkY, ground: p.ground, version: p.version, triangles: p.triangles,
   creatureId: p.creatureId, owner: p.creature.name, color: p.creature.color, wild: p.creature.isWild,
+  likes: 0, remixes: 0, remixable: p.remixable, credit: p.credit as unknown as Credit | null, updated: p.updatedAt.getTime(), medals: [0, 0, 0],
 });
 
 const MAX_CACHED = 1500;
@@ -64,8 +69,13 @@ export class WorldService implements OnModuleInit {
       update: {},
       create: { id: 1, seed: Math.floor(Math.random() * 2 ** 31) },
     });
-    const plots = await this.prisma.plot.findMany({ omit: { shape: true, parts: true, place: true }, include: { creature: true } });
-    for (const p of plots) this.plots.set(`${p.chunkX},${p.chunkY}`, plotInfo(p));
+    const plots = await this.prisma.plot.findMany({ omit: { shape: true, parts: true, place: true }, include: { creature: true, _count: { select: { likes: true, remixedBy: true } } } });
+    const medals = await this.prisma.entry.groupBy({ by: ['creatureId', 'rank'], where: { rank: { in: [1, 2, 3] } }, _count: true });
+    for (const p of plots) {
+      const info = { ...plotInfo(p), likes: p._count.likes, remixes: p._count.remixedBy };
+      for (const m of medals) if (m.creatureId === p.creatureId) info.medals[m.rank! - 1] = m._count;
+      this.plots.set(`${p.chunkX},${p.chunkY}`, info);
+    }
     this.generator = new TerrainGenerator(world.seed);
     for (const b of await this.prisma.biome.findMany()) {
       this.biomes.set(b.id, { id: b.id, name: b.name, base: b.base as Terrain, color: b.color });
@@ -305,6 +315,9 @@ export class WorldService implements OnModuleInit {
     c.structures = c.structures.filter((s) => !this.onPlot(s.x, s.y));
     this.events.emit('world.plot', { plot: info, opened: true });
   }
+
+  plotById = (id: string) => [...this.plots.values()].find((p) => p.id === id);
+  plotOf = (creatureId: string) => [...this.plots.values()].find((p) => p.creatureId === creatureId);
 
   updatePlot(info: PlotInfo, patch: Partial<PlotInfo>) {
     Object.assign(info, patch);

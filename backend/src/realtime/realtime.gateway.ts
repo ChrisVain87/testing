@@ -100,6 +100,11 @@ export class RealtimeGateway implements OnGatewayConnection, OnApplicationShutdo
     this.server.to(room(e.plot.cx, e.plot.cy)).emit('plot', e);
   }
 
+  @OnEvent('contest.changed')
+  contest() {
+    this.server.emit('contest');
+  }
+
   @OnEvent('build.progress')
   progress({ creatureId, ...e }: { creatureId: string }) {
     this.server.to(`me:${creatureId}`).emit('build', e);

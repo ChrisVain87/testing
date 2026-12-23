@@ -1,4 +1,4 @@
-import type { AssetInfo, BuildView, ChunkPayload, CreatureView, Placement, PlotInfo, Me, Memory, TopBiome, User, WorldEvent } from '../types';
+import type { AssetInfo, BuildView, ChunkPayload, Contest, CreatureView, PastContest, Placement, PlotInfo, Me, Memory, TopBiome, User, WorldEvent } from '../types';
 
 const KEY = 'creature-world';
 export interface Tokens { accessToken: string; refreshToken: string }
@@ -81,9 +81,10 @@ export const api = {
   models: (provider: string, apiKey: string) => call<string[]>('POST', '/llm/models', { provider, apiKey }),
   report: (creatureId: string, reason: string) => call<void>('POST', '/reports', { creatureId, reason }),
   chunks: (at: number[]) => call<ChunkPayload[]>('POST', '/world/chunks', { at }),
-  plots: () => call<PlotInfo[]>('GET', '/plots'),
+  plots: (sort: 'loved' | 'new') => call<PlotInfo[]>('GET', `/plots?sort=${sort}`),
   plot: (slug: string) => call<PlotInfo>('GET', `/plots/s/${encodeURIComponent(slug)}`),
-  scene: (id: string) => call<{ version: number; shape: number; place: Record<string, Placement> }>('GET', `/plots/${id}/scene`),
+  /** `at` is where the thing lives: a site, or an entry in a contest */
+  scene: (at: string) => call<{ version: number; shape: number; place: Record<string, Placement> }>('GET', `${at}/scene`),
   shelf: () => call<string[]>('GET', '/plots/shelf'),
   site: () => call<BuildView>('GET', '/build'),
   build: (text: string, reviews: number) => call<BuildView>('POST', '/build', { text, reviews }),
@@ -94,6 +95,17 @@ export const api = {
   removePart: (name: string) => call<BuildView>('DELETE', `/build/parts/${encodeURIComponent(name)}`),
   removeFile: (id: string) => call<BuildView>('DELETE', `/build/files/${id}`),
   upload: (name: string, glb: Blob) => call<AssetInfo>('POST', `/build/files?name=${encodeURIComponent(name)}`, glb),
+  likes: () => call<string[]>('GET', '/build/likes'),
+  like: (id: string, on: boolean) => call<{ likes: number }>(on ? 'PUT' : 'DELETE', `/build/likes/${id}`),
+  remix: (plotId: string) => call<BuildView>('POST', '/build/remix', { plotId }),
+  remixable: (on: boolean) => call<BuildView>('PATCH', '/build/remixable', { on }),
+  contest: () => call<{ contest: Contest | null }>('GET', '/contests/current').then((r) => r.contest),
+  contestById: (id: string) => call<{ contest: Contest }>('GET', `/contests/${id}`).then((r) => r.contest),
+  pastContests: () => call<PastContest[]>('GET', '/contests/past'),
+  enterContest: () => call<{ contest: Contest }>('POST', '/contests/current/entry').then((r) => r.contest),
+  leaveContest: () => call<{ contest: Contest }>('DELETE', '/contests/current/entry').then((r) => r.contest),
+  rate: (id: string, stars: number) => call<{ stars: number }>('PUT', `/contests/entries/${id}/rating`, { stars }),
+  reportEntry: (id: string, reason: string) => call<void>('POST', `/contests/entries/${id}/report`, { reason }),
   undoBuild: () => call<BuildView>('POST', '/build/undo'),
   clearBuild: () => call<BuildView>('DELETE', '/build'),
   renameBuild: (title: string) => call<BuildView>('PATCH', '/build', { title }),

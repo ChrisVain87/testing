@@ -1,12 +1,12 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { SPECIES, speciesOf } from '../creatures/species';
 import { api, type Brain } from '../net/api';
-import { go, play, signIn, signOut, useGame } from '../state';
+import { go, openShow, play, signIn, signOut, useGame } from '../state';
 import { BrainPicker, BRAINS, brainReady } from './Brain';
 import { Icon, Note, Portrait } from './bits';
 
 export function Landing() {
-  const { user, online } = useGame();
+  const { user, online, contest } = useGame();
   const [stats, setStats] = useState<{ creatures: number; tiles: number; biomes: number } | null>(null);
   useEffect(() => {
     const load = () => api.stats().then(setStats).catch(() => {});
@@ -27,6 +27,10 @@ export function Landing() {
           ? <><b>{stats.creatures}</b> creatures out there right now, on <b>{stats.tiles.toLocaleString('en')}</b> tiles of claimed land, with <b>{stats.biomes}</b> invented biomes.</>
           : 'Looking for the world server…'}
       </p>
+      {contest && (
+        <p className="live">Contest: <b>{contest.theme}</b>. {contest.stage === 'voting' && contest.entries.length > 0
+          ? <button className="link" onClick={() => void openShow(contest)}>See the entries</button> : 'Join in with your own creature.'}</p>
+      )}
     </main>
   );
 }

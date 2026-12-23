@@ -8,6 +8,7 @@ import { SkipThrottle, ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler
 import { BuildModule } from './build/build.module';
 import { AuthModule } from './auth/auth.module';
 import configuration from './config/configuration';
+import { ContestModule } from './contest/contest.module';
 import { CreaturesModule } from './creatures/creatures.module';
 import { DatabaseModule } from './database/database.module';
 import { LlmModule } from './llm/llm.module';
@@ -38,6 +39,7 @@ class HealthController {
     LlmModule,
     CreaturesModule,
     BuildModule,
+    ContestModule,
     RealtimeModule,
     ModerationModule,
   ],

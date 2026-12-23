@@ -124,7 +124,8 @@ export class PlotView {
   private tops = new Float32Array(GRID * GRID);
   onChange: () => void = () => {};
 
-  constructor(public info: PlotInfo) {
+  /** `at`: where the server keeps it. Contest entries are frozen copies with an address of their own. */
+  constructor(public info: PlotInfo, private readonly at = `/plots/${info.id}`) {
     this.group.scale.setScalar(UNIT);
     this.group.position.set(info.cx * CHUNK + CHUNK / 2, heightOf(info.ground), info.cy * CHUNK + CHUNK / 2);
   }
@@ -135,8 +136,8 @@ export class PlotView {
     this.fetching = true;
     let ok = false;
     try {
-      const s = await api.scene(info.id);
-      if (s.shape !== this.shape) await this.load(`/api/plots/${info.id}/shape.glb?v=${s.shape}`, this.shape > 0);
+      const s = await api.scene(this.at);
+      if (s.shape !== this.shape) await this.load(`/api${this.at}/shape.glb?v=${s.shape}`, this.shape > 0);
       this.shape = s.shape;
       this.version = s.version;
       if (!this.hold) for (const [name, p] of this.parts) p.place(s.place[name]);

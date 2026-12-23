@@ -30,4 +30,5 @@ export default () => ({
   promptCooldownMinutes: int('PROMPT_COOLDOWN_MINUTES', 240),
   tickHz: int('SIMULATION_TICK_HZ', 10),
   wildCreatures: int('WILD_CREATURES', 14),
+  contest: { buildMinutes: int('CONTEST_BUILD_MINUTES', 5 * 1440), voteMinutes: int('CONTEST_VOTE_MINUTES', 2 * 1440) },
 });

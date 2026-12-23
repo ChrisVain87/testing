@@ -49,7 +49,20 @@ export interface AssetInfo { id: string; name: string; size: number[]; triangles
 export interface PlotInfo {
   id: string; slug: string; title: string; cx: number; cy: number; ground: number; version: number; triangles: number;
   creatureId: string; owner: string; color: number; wild: boolean;
+  likes: number; remixes: number; remixable: boolean; credit: Credit | null; updated: number;
+  medals: [number, number, number];
 }
+export interface Credit { plotId: string; slug: string; title: string; owner: string }
+export interface Entry {
+  id: string; title: string; mine: boolean; stars: number | null;
+  /** Only once the contest is over */
+  score?: number | null; votes?: number; rank?: number | null; owner?: string; preset?: string; colorVariant?: number; plot?: string | null;
+}
+export interface Contest {
+  id: string; number: number; theme: string; brief: string; stage: 'building' | 'voting' | 'finished';
+  buildUntil: string; voteUntil: string; count: number; mine: { id: string; title: string } | null; entries: Entry[];
+}
+export interface PastContest { id: string; number: number; theme: string; finishedAt: string; winners: { id: string; title: string; rank: number; owner: string }[] }
 export interface BuildMessage { id: string; role: 'you' | 'builder'; text: string; tokensIn: number; tokensOut: number; createdAt: string }
 export interface Estimate { tokensIn: number; tokensOut: [number, number]; dollars: [number, number] | null }
 export interface BuildView {

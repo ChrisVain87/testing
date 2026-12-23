@@ -5,7 +5,8 @@ import { goHome, openPanel, openStudio, signOut, toast, useGame, view, visit, ty
 import type { Action, CreatureView, Memory, PlotInfo, TopBiome } from '../types';
 import { ChunkStore } from '../world/chunks';
 import { CHUNK, css, timeOfDay } from '../world/terrain';
-import { ago, Bar, countdown, Icon, Note, Portrait, useNow } from './bits';
+import { ago, Bar, countdown, Icon, Medals, Note, Portrait, useNow } from './bits';
+import { ContestPanel } from './Contest';
 import { BrainPicker, BRAINS, brainReady } from './Brain';
 import { IDEAS } from './Welcome';
 
@@ -134,7 +135,7 @@ function Dock() {
   const now = useNow();
   const wait = countdown(me?.promptCooldownEndsAt, now);
   const items: [Exclude<Panel, null | 'prompt'>, string][] = [
-    ['gallery', 'Creations'], ['journal', 'Journal'], ['news', 'News'], ['ranking', 'Ranking'], ['biomes', 'Biomes'], ['settings', 'Settings'],
+    ['gallery', 'Creations'], ['contest', 'Contest'], ['journal', 'Journal'], ['news', 'News'], ['ranking', 'Ranking'], ['settings', 'Settings'],
   ];
   return (
     <nav className="dock">
@@ -232,6 +233,17 @@ function NewsPanel() {
 }
 
 function RankingPanel() {
+  const [tab, setTab] = useState<'land' | 'biomes'>('land');
+  return (
+    <>
+      <div className="levels two" role="radiogroup" aria-label="Ranking of">
+        {(['land', 'biomes'] as const).map((v) => <button key={v} role="radio" aria-checked={tab === v} onClick={() => setTab(v)}>{v === 'land' ? 'Territories' : 'Invented biomes'}</button>)}
+      </div>
+      {tab === 'land' ? <LandRanking /> : <BiomesPanel />}
+    </>
+  );
+}
+function LandRanking() {
   const me = useGame((s) => s.me);
   const [rows, error] = useLoad<CreatureView[]>(api.leaderboard);
   if (!rows) return <Wait error={error} />;
@@ -269,7 +281,19 @@ function BiomesPanel() {
 }
 
 function GalleryPanel() {
-  const [rows, error] = useLoad<PlotInfo[]>(api.plots);
+  const [sort, setSort] = useState<'loved' | 'new'>('loved');
+  return (
+    <>
+      <div className="levels two" role="radiogroup" aria-label="Order">
+        {(['loved', 'new'] as const).map((v) => <button key={v} role="radio" aria-checked={sort === v} onClick={() => setSort(v)}>{v === 'loved' ? 'Most loved' : 'Newest'}</button>)}
+      </div>
+      <GalleryList key={sort} sort={sort} />
+    </>
+  );
+}
+function GalleryList({ sort }: { sort: 'loved' | 'new' }) {
+  const [rows, error] = useLoad<PlotInfo[]>(() => api.plots(sort));
+  const likes = useGame((s) => s.likes);
   if (!rows) return <Wait error={error} />;
   return (
     <ul className="gallery">
@@ -277,7 +301,8 @@ function GalleryPanel() {
         <li key={p.id}>
           <button onClick={() => visit(p)}>
             <img src={`/api/plots/s/${p.slug}/picture.png?v=${p.version}`} alt="" width={150} height={150} loading="lazy" />
-            <b>{p.title}</b><small>{p.owner}</small>
+            <b>{p.title}</b><small>{p.owner} <Medals won={p.medals} /></small>
+            <span className="counts"><i data-on={likes.has(p.id)}><Icon name="heart" size={16} />{p.likes}</i>{p.remixes > 0 && <i><Icon name="remix" size={16} />{p.remixes}</i>}</span>
           </button>
         </li>
       ))}
@@ -318,7 +343,7 @@ function SettingsPanel() {
 
 const PANELS: Record<Exclude<Panel, null>, [string, () => ReactNode]> = {
   prompt: ['A word with your creature', PromptPanel], journal: ['Journal', JournalPanel], news: ['World news', NewsPanel],
-  ranking: ['Biggest territories', RankingPanel], biomes: ['Invented biomes', BiomesPanel], gallery: ['Creations', GalleryPanel], settings: ['Settings', SettingsPanel],
+  ranking: ['Ranking', RankingPanel], contest: ['Contest', ContestPanel], gallery: ['Creations', GalleryPanel], settings: ['Settings', SettingsPanel],
 };
 
 function Drawer() {

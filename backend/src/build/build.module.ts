@@ -11,6 +11,7 @@ import { BuildService } from './build.service';
   imports: [BullModule.registerQueue({ name: 'builds' }), LlmModule, SimulationModule, WorldModule],
   controllers: [BuildController, PlotsController],
   providers: [BuildService, BuildProcessor],
+  exports: [BuildService],
 })
 export class BuildModule implements NestModule {
   configure(consumer: MiddlewareConsumer) {

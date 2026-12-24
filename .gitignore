@@ -4,17 +4,15 @@ node_modules/
 
 # Environment files
 .env
+.env.backup
 .env.local
 .env.*.local
 !.env.example
 
 # Build output
 dist/
-build/
 */dist/
-*/build/
 .next/
-out/
 
 # TypeScript
 *.tsbuildinfo
@@ -30,7 +28,6 @@ pnpm-debug.log*
 # Runtime
 pids
 *.pid
-*.seed
 *.pid.lock
 
 # Coverage
@@ -49,7 +46,6 @@ postgres_data/
 redis_data/
 
 # Prisma
-generated/
 
 # Testing
 *.spec.js.snap
@@ -58,3 +54,6 @@ generated/
 .turbo/
 .cache/
 .parcel-cache/
+
+# Pictures made by crew:compare
+backend/compare/

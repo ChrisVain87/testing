@@ -1,259 +1,371 @@
-// Prisma schema for Creature World
-// PostgreSQL + pgvector for memory embeddings
-
+// Creature World — plain PostgreSQL, no extensions required.
 generator client {
   provider        = "prisma-client-js"
-  previewFeatures = ["postgresqlExtensions"]
+  previewFeatures = ["omitApi"]
 }
 
 datasource db {
-  provider   = "postgresql"
-  url        = env("DATABASE_URL")
-  extensions = [pgvector(map: "vector"), postgis(map: "postgis", version: "3.3")]
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model World {
+  id        Int      @id @default(1)
+  seed      Int
+  createdAt DateTime @default(now())
 }
 
 model User {
-  id           String    @id @default(uuid())
-  email        String    @unique
-  username     String    @unique
+  id           String             @id @default(uuid())
+  email        String             @unique
+  username     String             @unique
   passwordHash String
+  isBanned     Boolean            @default(false)
+  /// When they declared to be 18 or older
+  adultAt      DateTime?
+  createdAt    DateTime           @default(now())
   creature     Creature?
-  createdAt    DateTime  @default(now())
-  updatedAt    DateTime  @updatedAt
-  lastSeenAt   DateTime  @default(now())
-  isOnline     Boolean   @default(false)
-  isBanned     Boolean   @default(false)
-
-  reports      ModerationReport[] @relation("reporter")
-  reported     ModerationReport[] @relation("reported_user")
-
-  @@index([email])
-  @@index([username])
+  reports      ModerationReport[]
+  likes        PlotLike[]
+  ratings      Rating[]
 }
 
 model Creature {
-  id            String   @id @default(uuid())
-  name          String
-  preset        String
-  colorVariant  Int      @default(0)
-  emoji         String
+  id           String  @id @default(uuid())
+  name         String
+  preset       String
+  colorVariant Int     @default(0)
+  /// Territory colour, 0xRRGGBB
+  color        Int
+  /// Wild creatures have no owner and are steered by the built-in instinct planner
+  isWild       Boolean @default(false)
+  owner        User?   @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  ownerId      String? @unique
 
-  // Ownership
-  owner         User     @relation(fields: [ownerId], references: [id])
-  ownerId       String   @unique
+  llmProvider     String
+  llmModel        String?
+  encryptedApiKey String?
 
-  // AI config (API key stored AES-encrypted)
-  llmProvider   String   // 'openai' | 'anthropic' | 'google' | 'xai'
-  llmModel      String
-  encryptedApiKey String
+  posX  Int
+  posY  Int
+  homeX Int
+  homeY Int
 
-  // Position
-  posX          Int      @default(0)
-  posY          Int      @default(0)
-  chunkX        Int      @default(0)
-  chunkY        Int      @default(0)
+  health     Int   @default(100)
+  energy     Int   @default(100)
+  food       Int   @default(80)
+  materials  Int   @default(40)
+  maxHealth  Int   @default(100)
+  maxEnergy  Int   @default(100)
+  maxFood    Int   @default(100)
+  maxMaterials Int @default(100)
+  speed      Float @default(1)
+  level      Int   @default(1)
+  experience Int   @default(0)
 
-  // Stats
-  health        Int      @default(100)
-  maxHealth     Int      @default(100)
-  energy        Int      @default(100)
-  maxEnergy     Int      @default(100)
-  food          Int      @default(100)
-  maxFood       Int      @default(100)
-  materials     Int      @default(100)
-  maxMaterials  Int      @default(100)
-  speed         Float    @default(1.0)
-  level         Int      @default(1)
-  experience    Int      @default(0)
-
-  // Behavior
-  systemPrompt        String   @db.Text
-  currentBehaviorPlan Json?
+  systemPrompt         String
+  plan                 Json?
+  planError            String?
   promptCooldownEndsAt DateTime?
-  lastLLMCallAt       DateTime?
+  recentActions        Json      @default("[]")
 
-  // Territory
-  totalTilesOwned Int @default(0)
-  totalStructures Int @default(0)
-  biomeInventions Int @default(0)
+  tilesOwned       Int @default(0)
+  structuresBuilt  Int @default(0)
+  biomesInvented   Int @default(0)
 
-  // Social
-  alliances     CreatureAlliance[] @relation("creature_alliances")
-  allyOf        CreatureAlliance[] @relation("ally_alliances")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
-  // Relations
-  tiles         Tile[]
-  structures    Structure[]
-  memories      CreatureMemory[]
-  customBiomes  CustomBiome[]
-  events        WorldEvent[]
-
-  isOnline      Boolean  @default(false)
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
-
-  @@index([posX, posY])
-  @@index([chunkX, chunkY])
-  @@index([level])
-  @@index([totalTilesOwned])
-}
-
-model CreatureAlliance {
-  id         String   @id @default(uuid())
-  creature   Creature @relation("creature_alliances", fields: [creatureId], references: [id])
-  creatureId String
-  ally       Creature @relation("ally_alliances", fields: [allyId], references: [id])
-  allyId     String
-  formedAt   DateTime @default(now())
-
-  @@unique([creatureId, allyId])
-  @@index([creatureId])
-  @@index([allyId])
-}
-
-model Chunk {
-  id         String   @id @default(uuid())
-  x          Int
-  y          Int
-  seed       BigInt
-  isDirty    Boolean  @default(false)
-  lastModAt  DateTime @default(now())
   tiles      Tile[]
+  structures Structure[]
+  memories   Memory[]
+  biomes     Biome[]
+  plot       Plot?
+  assets     Asset[]
+  remixes    Remix[]
+  entries    Entry[]
+  allies     Alliance[]  @relation("from")
+  allyOf     Alliance[]  @relation("to")
 
-  @@unique([x, y])
-  @@index([x, y])
-  @@index([isDirty])
+  @@index([tilesOwned])
 }
 
+/// Symmetric: both directions are stored
+model Alliance {
+  fromId   String
+  toId     String
+  from     Creature @relation("from", fields: [fromId], references: [id], onDelete: Cascade)
+  to       Creature @relation("to", fields: [toId], references: [id], onDelete: Cascade)
+  formedAt DateTime @default(now())
+
+  @@id([fromId, toId])
+}
+
+/// Only tiles that differ from the procedural world are stored
 model Tile {
-  id              String   @id @default(uuid())
-  globalX         Int
-  globalY         Int
-  chunkX          Int
-  chunkY          Int
-  type            String   @default("grass")
-  customName      String?
-  customColor     Int?
-  customProperties Json?
+  x       Int
+  y       Int
+  chunkX  Int
+  chunkY  Int
+  /// null = natural terrain, only the ownership was changed
+  type    String?
+  biomeId String?
+  biome   Biome?    @relation(fields: [biomeId], references: [id], onDelete: SetNull)
+  ownerId String?
+  owner   Creature? @relation(fields: [ownerId], references: [id], onDelete: SetNull)
 
-  // Ownership
-  owner           Creature? @relation(fields: [ownerId], references: [id])
-  ownerId         String?
-
-  chunk           Chunk    @relation(fields: [chunkId], references: [id])
-  chunkId         String
-
-  createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
-
-  @@unique([globalX, globalY])
-  @@index([globalX, globalY])
+  @@id([x, y])
   @@index([chunkX, chunkY])
   @@index([ownerId])
-  @@index([type])
 }
 
 model Structure {
-  id           String   @id @default(uuid())
-  type         String
-  customName   String?
-  posX         Int
-  posY         Int
-  chunkX       Int
-  chunkY       Int
-  level        Int      @default(1)
-  properties   Json     @default("{}")
+  id         String   @id @default(uuid())
+  type       String
+  name       String?
+  x          Int
+  y          Int
+  chunkX     Int
+  chunkY     Int
+  owner      Creature @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  ownerId    String
+  createdAt  DateTime @default(now())
 
-  owner        Creature @relation(fields: [ownerId], references: [id])
-  ownerId      String
-
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
-
-  @@index([posX, posY])
+  @@unique([x, y])
   @@index([chunkX, chunkY])
   @@index([ownerId])
-  @@index([type])
 }
 
-model CreatureMemory {
+model Memory {
+  id         String   @id @default(uuid())
+  creature   Creature @relation(fields: [creatureId], references: [id], onDelete: Cascade)
+  creatureId String
+  content    String
+  category   String
+  importance Int
+  createdAt  DateTime @default(now())
+
+  @@index([creatureId, createdAt])
+}
+
+model Biome {
   id          String   @id @default(uuid())
-  creature    Creature @relation(fields: [creatureId], references: [id])
+  name        String
+  /// Which built-in material it behaves and renders like
+  base        String
+  color       Int
+  description String
+  creature    Creature @relation(fields: [creatureId], references: [id], onDelete: Cascade)
   creatureId  String
-  content     String   @db.Text
-  importance  Int      @default(5) // 1-10
-  category    String   // 'exploration' | 'combat' | 'building' | 'social' | 'discovery' | 'economy'
-
-  // pgvector embedding for semantic search
-  embedding   Unsupported("vector(1536)")?
-
-  relatedCreatureIds String[] @default([])
-  isGlobal    Boolean  @default(false) // shared to global knowledge base (opt-in)
-
+  tileCount   Int      @default(0)
   createdAt   DateTime @default(now())
-
-  @@index([creatureId])
-  @@index([category])
-  @@index([importance])
-}
-
-model CustomBiome {
-  id            String   @id @default(uuid())
-  name          String
-  tileType      String
-  color         Int
-  rules         Json     @default("{}")
-  description   String   @db.Text
-
-  inventedBy    Creature @relation(fields: [inventedById], references: [id])
-  inventedById  String
-
-  popularity    Int      @default(0) // how many tiles use this biome
-  isApproved    Boolean  @default(true) // moderation
-
-  createdAt     DateTime @default(now())
-
-  @@index([inventedById])
-  @@index([popularity])
-  @@index([isApproved])
+  tiles       Tile[]
 }
 
 model WorldEvent {
-  id          String   @id @default(uuid())
-  type        String
-  creature    Creature @relation(fields: [creatureId], references: [id])
-  creatureId  String
-  creatureName String
-  details     Json
-  posX        Int
-  posY        Int
-  chunkX      Int
-  chunkY      Int
-  timestamp   DateTime @default(now())
+  id         String   @id @default(uuid())
+  type       String
+  creatureId String
+  text       String
+  x          Int
+  y          Int
+  createdAt  DateTime @default(now())
 
-  @@index([type])
-  @@index([creatureId])
-  @@index([timestamp])
-  @@index([chunkX, chunkY])
+  @@index([createdAt])
 }
 
 model ModerationReport {
-  id            String   @id @default(uuid())
-  reporter      User     @relation("reporter", fields: [reporterId], references: [id])
-  reporterId    String
-  reportedUser  User     @relation("reported_user", fields: [reportedUserId], references: [id])
-  reportedUserId String
-  reason        String
-  status        String   @default("pending") // 'pending' | 'reviewed' | 'actioned'
-  createdAt     DateTime @default(now())
+  id         String   @id @default(uuid())
+  reporter   User     @relation(fields: [reporterId], references: [id], onDelete: Cascade)
+  reporterId String
+  creatureId String
+  reason     String
+  status     String   @default("pending")
+  createdAt  DateTime @default(now())
 
-  @@index([status])
-  @@index([reporterId])
-  @@index([reportedUserId])
+  @@unique([reporterId, creatureId])
 }
 
-model GlobalSeed {
-  id        Int    @id @default(1)
-  seed      BigInt
+/// A building site of 64 by 64 units in the middle of one map chunk
+model Plot {
+  id         String   @id @default(uuid())
+  slug       String   @unique
+  creature   Creature @relation(fields: [creatureId], references: [id], onDelete: Cascade)
+  creatureId String   @unique
+  chunkX     Int
+  chunkY     Int
+  /// Terrain height (0-255) the ground is levelled to
+  ground     Int
+  title      String
+  /// Named parts written in the modelling language. Plain json, because jsonb would lose their order
+  parts      Json     @default("{}") @db.Json
+  /// What the owner moved, turned, scaled or recoloured by hand, per part
+  place      Json     @default("{}")
+  /// The parts as gzipped glTF binary
+  shape      Bytes
+  /// Goes up when `shape` changes, `version` when anything does
+  shapeVersion Int    @default(1)
+  version    Int      @default(1)
+  triangles  Int      @default(0)
+  /// Whose creation this started from, as it was called then: { plotId, slug, title, owner }
+  credit     Json?
+  /// Whether others may start from this one
+  remixable  Boolean  @default(true)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+  likes      PlotLike[]
+  remixedBy  Remix[]
+  history    PlotVersion[]
+  messages   BuildMessage[]
+  runs       AgentRun[]
+
+  @@unique([chunkX, chunkY])
+}
+
+/// A 3D file somebody added, converted to glTF binary by their browser
+model Asset {
+  id         String   @id @default(uuid())
+  creature   Creature @relation(fields: [creatureId], references: [id], onDelete: Cascade)
+  creatureId String
+  name       String
+  data       Bytes
+  bytes      Int
+  triangles  Int
+  /// Width, height, depth
+  size       Float[]
+  createdAt  DateTime @default(now())
+
+  @@index([creatureId])
+}
+
+model PlotVersion {
+  id        String   @id @default(uuid())
+  plot      Plot     @relation(fields: [plotId], references: [id], onDelete: Cascade)
+  plotId    String
+  title     String
+  parts     Json     @db.Json
+  place     Json
+  credit    Json?
   createdAt DateTime @default(now())
+
+  @@index([plotId, createdAt])
+}
+
+model BuildMessage {
+  id        String   @id @default(uuid())
+  plot      Plot     @relation(fields: [plotId], references: [id], onDelete: Cascade)
+  plotId    String
+  /// 'you' or 'builder'
+  role      String
+  text      String
+  tokensIn  Int      @default(0)
+  tokensOut Int      @default(0)
+  createdAt DateTime @default(now())
+
+  @@index([plotId, createdAt])
+}
+
+model PlotLike {
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId    String
+  plot      Plot     @relation(fields: [plotId], references: [id], onDelete: Cascade)
+  plotId    String
+  createdAt DateTime @default(now())
+
+  @@id([userId, plotId])
+  @@index([plotId])
+}
+
+/// Remembers who started from what; counts each creature once
+model Remix {
+  plot       Plot     @relation(fields: [plotId], references: [id], onDelete: Cascade)
+  plotId     String
+  creature   Creature @relation(fields: [creatureId], references: [id], onDelete: Cascade)
+  creatureId String
+  createdAt  DateTime @default(now())
+
+  @@id([plotId, creatureId])
+}
+
+model Contest {
+  id         String    @id @default(uuid())
+  number     Int       @unique
+  theme      String
+  brief      String
+  startsAt   DateTime  @default(now())
+  buildUntil DateTime
+  voteUntil  DateTime
+  finishedAt DateTime?
+  entries    Entry[]
+}
+
+/// A frozen copy of a creation, so what people judge cannot change afterwards
+model Entry {
+  id         String   @id @default(uuid())
+  contest    Contest  @relation(fields: [contestId], references: [id], onDelete: Cascade)
+  contestId  String
+  creature   Creature @relation(fields: [creatureId], references: [id], onDelete: Cascade)
+  creatureId String
+  title      String
+  parts      Json     @db.Json
+  place      Json
+  shape      Bytes
+  score      Float?
+  votes      Int      @default(0)
+  rank       Int?
+  createdAt  DateTime @default(now())
+  ratings    Rating[]
+
+  @@unique([contestId, creatureId])
+  @@index([creatureId, rank])
+}
+
+model Rating {
+  entry   Entry  @relation(fields: [entryId], references: [id], onDelete: Cascade)
+  entryId String
+  user    User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId  String
+  stars   Int
+
+  @@id([entryId, userId])
+}
+
+/// One request handled by a crew, kept so the owner can see who did what
+model AgentRun {
+  id         String      @id @default(uuid())
+  plot       Plot        @relation(fields: [plotId], references: [id], onDelete: Cascade)
+  plotId     String
+  request    String
+  title      String?
+  ended      String?
+  first      Float?
+  score      Float?
+  verdict    String?
+  calls      Int         @default(0)
+  tokensIn   Int         @default(0)
+  tokensOut  Int         @default(0)
+  createdAt  DateTime    @default(now())
+  finishedAt DateTime?
+  steps      AgentStep[]
+
+  @@index([plotId, createdAt])
+}
+
+model AgentStep {
+  id        String   @id @default(uuid())
+  run       AgentRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+  runId     String
+  n         Int
+  agent     String
+  role      String
+  tool      String
+  text      String
+  ok        Boolean
+  score     Float?
+  tokensIn  Int
+  tokensOut Int
+  ms        Int
+  picture   Bytes?
+
+  @@index([runId, n])
 }

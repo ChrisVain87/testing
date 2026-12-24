@@ -1,54 +1,46 @@
-import { Controller, Post, Get, Patch, Body, Param, Query, UseGuards, Req } from '@nestjs/common';
-import { CreaturesService } from './creatures.service';
+import { Body, Controller, Get, Patch, Post, Req, UseGuards } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
-import { CreateCreatureDto } from './dto/create-creature.dto';
-import { UpdatePromptDto } from './dto/update-prompt.dto';
-import { Throttle } from '@nestjs/throttler';
+import { BrainDto, CreateCreatureDto, UpdatePromptDto } from './creatures.dto';
+import { CreaturesService } from './creatures.service';
+
+interface Authed { user: { id: string } }
 
 @Controller('creatures')
-@UseGuards(JwtAuthGuard)
 export class CreaturesController {
-  constructor(private readonly creaturesService: CreaturesService) {}
+  constructor(private readonly creatures: CreaturesService) {}
+
+  @Get('leaderboard')
+  leaderboard() {
+    return this.creatures.leaderboard();
+  }
 
   @Post()
-  async create(@Req() req: any, @Body() dto: CreateCreatureDto) {
-    const creature = await this.creaturesService.create(req.user.id, dto);
-    return { data: creature };
+  @UseGuards(JwtAuthGuard)
+  create(@Req() req: Authed, @Body() dto: CreateCreatureDto) {
+    return this.creatures.create(req.user.id, dto);
   }
 
   @Get('me')
-  async getMyCreature(@Req() req: any) {
-    const creature = await this.creaturesService.findMyCreature(req.user.id);
-    return { data: creature };
-  }
-
-  @Get('leaderboard')
-  async getLeaderboard(
-    @Query('page') page = 1,
-    @Query('limit') limit = 20,
-  ) {
-    return this.creaturesService.getLeaderboard(Number(page), Math.min(Number(limit), 50));
+  @UseGuards(JwtAuthGuard)
+  mine(@Req() req: Authed) {
+    return this.creatures.mine(req.user.id);
   }
 
   @Get('me/memories')
-  async getMemories(
-    @Req() req: any,
-    @Query('page') page = 1,
-    @Query('limit') limit = 20,
-  ) {
-    return this.creaturesService.getMemories(req.user.id, Number(page), Math.min(Number(limit), 50));
+  @UseGuards(JwtAuthGuard)
+  memories(@Req() req: Authed) {
+    return this.creatures.memories(req.user.id);
   }
 
   @Patch('me/prompt')
-  @Throttle({ default: { limit: 3, ttl: 14400000 } }) // 3 per 4h (safety margin)
-  async updatePrompt(@Req() req: any, @Body() dto: UpdatePromptDto) {
-    const result = await this.creaturesService.updatePrompt(req.user.id, dto);
-    return { data: result };
+  @UseGuards(JwtAuthGuard)
+  prompt(@Req() req: Authed, @Body() dto: UpdatePromptDto) {
+    return this.creatures.updatePrompt(req.user.id, dto.systemPrompt);
   }
 
-  @Get(':id')
-  async getCreature(@Param('id') id: string) {
-    const creature = await this.creaturesService.findById(id);
-    return { data: creature };
+  @Patch('me/brain')
+  @UseGuards(JwtAuthGuard)
+  brain(@Req() req: Authed, @Body() dto: BrainDto) {
+    return this.creatures.updateBrain(req.user.id, dto);
   }
 }

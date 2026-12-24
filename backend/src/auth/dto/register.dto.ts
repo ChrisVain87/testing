@@ -1,4 +1,4 @@
-import { IsEmail, IsString, MinLength, MaxLength, Matches } from 'class-validator';
+import { Equals, IsEmail, IsString, MinLength, MaxLength, Matches } from 'class-validator';
 
 export class RegisterDto {
   @IsEmail()
@@ -11,7 +11,10 @@ export class RegisterDto {
   username: string;
 
   @IsString()
-  @MinLength(6)
+  @MinLength(8)
   @MaxLength(100)
   password: string;
+
+  @Equals(true, { message: 'Creature World is for people of 18 and older' })
+  adult: boolean;
 }

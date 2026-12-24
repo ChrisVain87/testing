@@ -1,68 +1,47 @@
-import { useEffect } from 'react';
-import { Routes, Route, Navigate } from 'react-router-dom';
-import { useAuthStore } from './store/authStore';
-import { api } from './services/api';
-import { LandingPage } from './components/layout/LandingPage';
-import { AuthPage } from './components/layout/AuthPage';
-import { GamePage } from './components/layout/GamePage';
-import { CreateCreaturePage } from './components/layout/CreateCreaturePage';
+import { useEffect, useRef, useState } from 'react';
+import { boot, setView, useGame, visit } from './state';
+import { Hud } from './ui/Hud';
+import { Show } from './ui/Contest';
+import { ShowdownScreen } from './ui/Showdown';
+import { Studio, Visit } from './ui/Studio';
+import { Adult, Auth, Create, Landing } from './ui/Welcome';
+import { WorldView } from './world/view';
 
-function ProtectedRoute({ children }: { children: React.ReactNode }) {
-  const { isAuthenticated, isLoading } = useAuthStore();
-  if (isLoading) return <LoadingScreen />;
-  if (!isAuthenticated) return <Navigate to="/auth" replace />;
-  return <>{children}</>;
+/** The map lives under every screen, so moving from the landing page into the game is one camera flight. */
+function World() {
+  const ref = useRef<HTMLDivElement>(null);
+  const [failed, setFailed] = useState('');
+  useEffect(() => {
+    try {
+      const v = new WorldView(ref.current!);
+      v.onSelect = (selected) => useGame.setState({ selected });
+      v.onTile = (tile) => useGame.setState({ tile });
+      v.onPlotTap = (p) => { if (['game', 'visit'].includes(useGame.getState().phase)) visit(p); };
+      v.onFollow = (following) => useGame.setState({ following });
+      v.spectate();
+      setView(v);
+      void boot();
+      return () => { setView(null); v.destroy(); };
+    } catch (e) {
+      setFailed((e as Error).message);
+    }
+  }, []);
+  return <div className="world" ref={ref}>{failed && <p className="failed">The world can't be drawn here: {failed}</p>}</div>;
 }
 
-function LoadingScreen() {
-  return (
-    <div className="flex items-center justify-center h-full bg-game-dark">
-      <div className="text-center">
-        <div className="text-4xl mb-4 animate-float">🌍</div>
-        <p className="text-gray-400 font-ui text-sm">Loading Creature World...</p>
-      </div>
-    </div>
-  );
-}
+const SCREENS = { loading: () => null, landing: Landing, auth: Auth, create: Create, game: Hud, studio: Studio, visit: Visit, judge: Show, adult: Adult, showdown: ShowdownScreen };
 
 export default function App() {
-  const { tokens, setUser, setTokens } = useAuthStore();
-
-  useEffect(() => {
-    // On mount, try to restore session
-    if (tokens?.accessToken) {
-      api.getMe()
-        .then(({ data }) => setUser(data))
-        .catch(() => {
-          setTokens(null);
-          setUser(null);
-        });
-    } else {
-      setUser(null);
-    }
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
-
+  const { phase, toasts, online } = useGame();
+  const Screen = SCREENS[phase];
   return (
-    <Routes>
-      <Route path="/" element={<LandingPage />} />
-      <Route path="/auth" element={<AuthPage />} />
-      <Route
-        path="/create"
-        element={
-          <ProtectedRoute>
-            <CreateCreaturePage />
-          </ProtectedRoute>
-        }
-      />
-      <Route
-        path="/game"
-        element={
-          <ProtectedRoute>
-            <GamePage />
-          </ProtectedRoute>
-        }
-      />
-      <Route path="*" element={<Navigate to="/" replace />} />
-    </Routes>
+    <div className="app" data-phase={phase}>
+      <World />
+      <Screen />
+      <div className="toasts" role="status">
+        {!online && phase === 'game' && <p data-tone="bad">Connection lost, trying again</p>}
+        {toasts.map((t) => <p key={t.id} data-tone={t.tone}>{t.text}</p>)}
+      </div>
+    </div>
   );
 }

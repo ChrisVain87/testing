@@ -1,11 +1,6 @@
 import { Module } from '@nestjs/common';
+import { WorldModule } from '../world/world.module';
 import { SimulationService } from './simulation.service';
-import { MapModule } from '../map/map.module';
-import { CreaturesModule } from '../creatures/creatures.module';
 
-@Module({
-  imports: [MapModule, CreaturesModule],
-  providers: [SimulationService],
-  exports: [SimulationService],
-})
+@Module({ imports: [WorldModule], providers: [SimulationService], exports: [SimulationService] })
 export class SimulationModule {}

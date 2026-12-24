@@ -1,71 +1,51 @@
-import { Module } from '@nestjs/common';
+import { BullModule } from '@nestjs/bullmq';
+import { Controller, Get, Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
-import { ThrottlerModule } from '@nestjs/throttler';
+import { APP_GUARD } from '@nestjs/core';
+import { EventEmitterModule } from '@nestjs/event-emitter';
 import { ScheduleModule } from '@nestjs/schedule';
-import { BullModule } from '@nestjs/bull';
-import { DatabaseModule } from './database/database.module';
+import { SkipThrottle, ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
+import { BuildModule } from './build/build.module';
 import { AuthModule } from './auth/auth.module';
-import { CreaturesModule } from './creatures/creatures.module';
-import { MapModule } from './map/map.module';
-import { LLMModule } from './llm/llm.module';
-import { SimulationModule } from './simulation/simulation.module';
-import { WebSocketModule } from './websocket/websocket.module';
-import { ModerationModule } from './moderation/moderation.module';
 import configuration from './config/configuration';
+import { ContestModule } from './contest/contest.module';
+import { CreaturesModule } from './creatures/creatures.module';
+import { DatabaseModule } from './database/database.module';
+import { LlmModule } from './llm/llm.module';
+import { ModerationModule } from './moderation/moderation.module';
+import { ShowdownModule } from './showdown/showdown.module';
+import { RealtimeModule } from './realtime/realtime.module';
+
+@Controller('health')
+@SkipThrottle()
+class HealthController {
+  @Get()
+  health() {
+    return { ok: true };
+  }
+}
 
 @Module({
   imports: [
-    // Config
-    ConfigModule.forRoot({
-      isGlobal: true,
-      load: [configuration],
-    }),
-
-    // Rate limiting
-    ThrottlerModule.forRootAsync({
-      imports: [ConfigModule],
-      inject: [ConfigService],
-      useFactory: (config: ConfigService) => ({
-        throttlers: [
-          {
-            name: 'short',
-            ttl: 60000, // 1 minute
-            limit: config.get('THROTTLE_LIMIT', 60),
-          },
-          {
-            name: 'long',
-            ttl: 3600000, // 1 hour
-            limit: 1000,
-          },
-        ],
-      }),
-    }),
-
-    // Scheduling (cron jobs)
+    ConfigModule.forRoot({ isGlobal: true, load: [configuration] }),
+    ThrottlerModule.forRoot([{ ttl: 60_000, limit: 300 }]),
     ScheduleModule.forRoot(),
-
-    // Job queues
+    EventEmitterModule.forRoot(),
     BullModule.forRootAsync({
-      imports: [ConfigModule],
       inject: [ConfigService],
-      useFactory: (config: ConfigService) => ({
-        redis: {
-          host: config.get('REDIS_HOST', 'localhost'),
-          port: config.get<number>('REDIS_PORT', 6379),
-          password: config.get('REDIS_PASSWORD'),
-        },
-      }),
+      useFactory: (config: ConfigService) => ({ connection: config.getOrThrow('redis') }),
     }),
-
-    // Core modules
     DatabaseModule,
     AuthModule,
+    LlmModule,
     CreaturesModule,
-    MapModule,
-    LLMModule,
-    SimulationModule,
-    WebSocketModule,
+    BuildModule,
+    ContestModule,
+    ShowdownModule,
+    RealtimeModule,
     ModerationModule,
   ],
+  controllers: [HealthController],
+  providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],
 })
 export class AppModule {}

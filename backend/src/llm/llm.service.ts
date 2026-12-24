@@ -1,206 +1,113 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import * as CryptoJS from 'crypto-js';
-import OpenAI from 'openai';
 import Anthropic from '@anthropic-ai/sdk';
+import OpenAI from 'openai';
+import { decrypt, encrypt } from '../common/crypto';
 
-export interface LLMCallOptions {
-  provider: string;
-  model: string;
-  encryptedApiKey: string;
-  systemPrompt: string;
-  userMessage: string;
-}
+export const PROVIDERS = ['anthropic', 'openai', 'google', 'xai'] as const;
+export type Provider = (typeof PROVIDERS)[number];
 
-export interface BehaviorPlan {
-  summary: string;
-  goal: string;
-  personality: string;
-  actions: Array<{
-    type: string;
-    priority: number;
-    params: Record<string, unknown>;
-    completed: boolean;
-  }>;
-  generatedAt: string;
-  expiresAt: string;
-}
+/** Gemini and Grok both speak the OpenAI wire format. */
+const OPENAI_COMPATIBLE: Record<Exclude<Provider, 'anthropic'>, string | undefined> = {
+  openai: undefined,
+  google: 'https://generativelanguage.googleapis.com/v1beta/openai/',
+  xai: 'https://api.x.ai/v1',
+};
+
+/** Not chat models; keep them out of the picker. */
+const NOT_CHAT = /embed|tts|audio|whisper|image|imagen|dall|moderation|realtime|transcribe|veo|video|aqa|sora|davinci|babbage/i;
 
 @Injectable()
-export class LLMService {
-  private readonly logger = new Logger(LLMService.name);
-
+export class LlmService {
   constructor(private readonly config: ConfigService) {}
 
-  async callLLM(options: LLMCallOptions): Promise<BehaviorPlan> {
-    const apiKey = this.decryptApiKey(options.encryptedApiKey);
+  seal = (apiKey: string) => encrypt(apiKey, this.config.getOrThrow('encryptionKey'));
 
-    let rawResponse: string;
-
-    switch (options.provider) {
-      case 'openai':
-        rawResponse = await this.callOpenAI(apiKey, options.model, options.systemPrompt, options.userMessage);
-        break;
-      case 'anthropic':
-        rawResponse = await this.callAnthropic(apiKey, options.model, options.systemPrompt, options.userMessage);
-        break;
-      case 'google':
-        rawResponse = await this.callGoogle(apiKey, options.model, options.systemPrompt, options.userMessage);
-        break;
-      case 'xai':
-        rawResponse = await this.callXAI(apiKey, options.model, options.systemPrompt, options.userMessage);
-        break;
-      default:
-        throw new Error(`Unknown provider: ${options.provider}`);
-    }
-
-    return this.parseResponse(rawResponse);
+  private openai(provider: Exclude<Provider, 'anthropic'>, apiKey: string, timeout = 120_000) {
+    return new OpenAI({ apiKey, baseURL: OPENAI_COMPATIBLE[provider], timeout, maxRetries: 1 });
   }
 
-  private async callOpenAI(apiKey: string, model: string, systemPrompt: string, userMessage: string): Promise<string> {
-    const client = new OpenAI({ apiKey });
-    const response = await client.chat.completions.create({
-      model,
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: userMessage },
-      ],
-      response_format: { type: 'json_object' },
-      max_tokens: 2048,
-      temperature: 0.7,
-    });
-    return response.choices[0]?.message?.content ?? '{}';
-  }
-
-  private async callAnthropic(apiKey: string, model: string, systemPrompt: string, userMessage: string): Promise<string> {
-    const client = new Anthropic({ apiKey });
-    const response = await client.messages.create({
-      model,
-      system: systemPrompt,
-      messages: [{ role: 'user', content: userMessage }],
-      max_tokens: 2048,
-    });
-    const block = response.content[0];
-    return block.type === 'text' ? block.text : '{}';
-  }
-
-  private async callGoogle(apiKey: string, model: string, systemPrompt: string, userMessage: string): Promise<string> {
-    // Using OpenAI-compatible endpoint for Gemini
-    const client = new OpenAI({
-      apiKey,
-      baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai/',
-    });
-    const response = await client.chat.completions.create({
-      model,
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: userMessage },
-      ],
-      response_format: { type: 'json_object' },
-      max_tokens: 2048,
-    });
-    return response.choices[0]?.message?.content ?? '{}';
-  }
-
-  private async callXAI(apiKey: string, model: string, systemPrompt: string, userMessage: string): Promise<string> {
-    // xAI uses OpenAI-compatible API
-    const client = new OpenAI({
-      apiKey,
-      baseURL: 'https://api.x.ai/v1',
-    });
-    const response = await client.chat.completions.create({
-      model,
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: userMessage },
-      ],
-      response_format: { type: 'json_object' },
-      max_tokens: 2048,
-    });
-    return response.choices[0]?.message?.content ?? '{}';
-  }
-
-  private parseResponse(raw: string): BehaviorPlan {
+  /** Asking for the model list doubles as a free key check, and never goes stale. */
+  async listModels(provider: Provider, apiKey: string): Promise<string[]> {
     try {
-      // Extract JSON from response (some models add markdown)
-      const jsonMatch = raw.match(/\{[\s\S]*\}/);
-      const jsonStr = jsonMatch ? jsonMatch[0] : raw;
-      const parsed = JSON.parse(jsonStr);
+      const ids: string[] = [];
+      const page = provider === 'anthropic'
+        ? new Anthropic({ apiKey, maxRetries: 1 }).models.list()
+        : this.openai(provider, apiKey).models.list();
+      for await (const m of page as AsyncIterable<{ id: string }>) ids.push(m.id.replace(/^models\//, ''));
+      return ids.filter((id) => !NOT_CHAT.test(id));
+    } catch (e) {
+      throw new BadRequestException(this.explain(e));
+    }
+  }
 
-      const now = new Date();
-      const expiresAt = new Date(now.getTime() + 4 * 60 * 60 * 1000);
+  async ask(provider: Provider, model: string, sealedKey: string, system: string, user: string): Promise<string> {
+    const apiKey = decrypt(sealedKey, this.config.getOrThrow('encryptionKey'));
+    if (provider === 'anthropic') {
+      const message = await new Anthropic({ apiKey, maxRetries: 1 }).messages.create({
+        model,
+        max_tokens: 16000,
+        system,
+        messages: [{ role: 'user', content: user }],
+      });
+      if (message.stop_reason === 'refusal') throw new Error('The model declined this prompt');
+      if (message.stop_reason === 'max_tokens') throw new Error('The model ran out of room before finishing its plan');
+      return message.content.map((b) => (b.type === 'text' ? b.text : '')).join('');
+    }
+    const reply = await this.openai(provider, apiKey).chat.completions.create({
+      model,
+      messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
+      response_format: { type: 'json_object' },
+    });
+    return reply.choices[0]?.message?.content ?? '';
+  }
 
-      // Validate and sanitize actions
-      const actions = (parsed.actions ?? [])
-        .slice(0, 20) // Max 20 actions
-        .map((a: any) => ({
-          type: this.sanitizeActionType(a.type),
-          priority: Math.max(1, Math.min(10, parseInt(a.priority ?? 5))),
-          params: this.sanitizeParams(a.params ?? {}),
-          completed: false,
-        }))
-        .filter((a: any) => a.type !== null);
-
+  /** Like ask, but with pictures and room for a long answer. Reports what it cost. */
+  async design(provider: Provider, model: string, sealedKey: string, system: string, text: string, pictures: Buffer[], most?: number) {
+    const apiKey = decrypt(sealedKey, this.config.getOrThrow('encryptionKey'));
+    const images = pictures.map((p) => p.toString('base64'));
+    if (provider === 'anthropic') {
+      const message = await new Anthropic({ apiKey, maxRetries: 1 }).messages.stream({
+        model,
+        max_tokens: most ?? 32_000,
+        system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }],
+        messages: [{ role: 'user', content: [
+          ...images.map((data) => ({ type: 'image' as const, source: { type: 'base64' as const, media_type: 'image/png' as const, data } })),
+          { type: 'text' as const, text },
+        ] }],
+      }).finalMessage();
+      if (message.stop_reason === 'refusal') throw new Error('The model declined this request');
+      if (message.stop_reason === 'max_tokens') throw new Error('The design became too long to finish. Ask for it in smaller steps');
+      const u = message.usage;
       return {
-        summary: String(parsed.summary ?? 'Exploring the world').slice(0, 200),
-        goal: String(parsed.goal ?? 'Survive and thrive').slice(0, 200),
-        personality: String(parsed.personality ?? 'Curious').slice(0, 100),
-        actions,
-        generatedAt: now.toISOString(),
-        expiresAt: expiresAt.toISOString(),
+        reply: message.content.map((b) => (b.type === 'text' ? b.text : '')).join(''),
+        tokensIn: u.input_tokens + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0), tokensOut: u.output_tokens,
       };
-    } catch (err) {
-      this.logger.warn('Failed to parse LLM response, using fallback', err);
-      return this.getFallbackPlan();
     }
+    const r = await this.openai(provider, apiKey, 600_000).chat.completions.create({
+      model,
+      messages: [{ role: 'system', content: system }, { role: 'user', content: [
+        ...images.map((data) => ({ type: 'image_url' as const, image_url: { url: `data:image/png;base64,${data}` } })),
+        { type: 'text' as const, text },
+      ] }],
+      response_format: { type: 'json_object' },
+      // Grok and Gemini still use the older name
+      ...(most && (provider === 'openai' ? { max_completion_tokens: most } : { max_tokens: most })),
+    });
+    if (r.choices[0]?.finish_reason === 'length') throw new Error('The design became too long to finish. Ask for it in smaller steps');
+    return { reply: r.choices[0]?.message?.content ?? '', tokensIn: r.usage?.prompt_tokens ?? 0, tokensOut: r.usage?.completion_tokens ?? 0 };
   }
 
-  private sanitizeActionType(type: string): string | null {
-    const valid = [
-      'move_to', 'claim_land', 'build_structure', 'terraform_tile',
-      'interact', 'explore', 'invent_new_biome', 'gather_resources', 'rest',
-    ];
-    return valid.includes(type) ? type : null;
-  }
-
-  private sanitizeParams(params: Record<string, unknown>): Record<string, unknown> {
-    const sanitized: Record<string, unknown> = {};
-
-    for (const [key, value] of Object.entries(params)) {
-      // Remove any attempt at code injection
-      if (typeof value === 'string') {
-        sanitized[key] = value.slice(0, 200).replace(/[<>{}()]/g, '');
-      } else if (typeof value === 'number') {
-        sanitized[key] = isFinite(value) ? value : 0;
-      } else if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
-        sanitized[key] = this.sanitizeParams(value as Record<string, unknown>);
-      } else {
-        sanitized[key] = value;
-      }
-    }
-
-    return sanitized;
-  }
-
-  private getFallbackPlan(): BehaviorPlan {
-    const now = new Date();
-    return {
-      summary: 'Exploring the world',
-      goal: 'Discover new territories',
-      personality: 'Curious and cautious',
-      actions: [
-        { type: 'explore', priority: 1, params: { direction: 'random', distance: 50 }, completed: false },
-        { type: 'claim_land', priority: 2, params: { radiusTiles: 3, shape: 'circle' }, completed: false },
-        { type: 'rest', priority: 3, params: { duration: 60 }, completed: false },
-      ],
-      generatedAt: now.toISOString(),
-      expiresAt: new Date(now.getTime() + 4 * 60 * 60 * 1000).toISOString(),
-    };
-  }
-
-  private decryptApiKey(encrypted: string): string {
-    const key = this.config.get('encryption.key')!;
-    const bytes = CryptoJS.AES.decrypt(encrypted, key);
-    return bytes.toString(CryptoJS.enc.Utf8);
+  /** A message that is safe to show: provider SDK errors can echo parts of the key. */
+  explain(e: unknown): string {
+    const status = (e as { status?: number })?.status;
+    if (status === 401 || status === 403) return 'The provider rejected this API key';
+    if (status === 404) return 'The provider does not know this model';
+    if (status === 429) return 'The provider says you are out of quota or going too fast';
+    if (status && status >= 500) return 'The provider is having trouble right now';
+    if (status) return `The provider refused the request (${status})`;
+    if (e instanceof SyntaxError) return 'The model answered with broken JSON';
+    if (e instanceof OpenAI.APIConnectionError || e instanceof Anthropic.APIConnectionError) return 'Could not reach the provider';
+    return e instanceof Error ? e.message.slice(0, 160) : 'Something went wrong';
   }
 }

@@ -1,9 +1,14 @@
-import { Injectable, ConflictException, UnauthorizedException, BadRequestException } from '@nestjs/common';
-import { JwtService } from '@nestjs/jwt';
+import { ConflictException, Injectable, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import * as bcrypt from 'bcrypt';
+import { JwtService } from '@nestjs/jwt';
+import { Prisma } from '@prisma/client';
+import * as bcrypt from 'bcryptjs';
+import { isClean } from '../common/text';
 import { PrismaService } from '../database/prisma.service';
-import type { RegisterDto } from './dto/register.dto';
+import { RegisterDto } from './dto/register.dto';
+
+// Compared against when the account does not exist, so timing gives nothing away
+const NOBODY = bcrypt.hashSync('nobody', 11);
 
 @Injectable()
 export class AuthService {
@@ -14,146 +19,64 @@ export class AuthService {
   ) {}
 
   async register(dto: RegisterDto) {
-    // Check existing
-    const existing = await this.prisma.user.findFirst({
-      where: {
-        OR: [{ email: dto.email }, { username: dto.username }],
-      },
-    });
-
-    if (existing) {
-      if (existing.email === dto.email) throw new ConflictException('Email already registered');
-      throw new ConflictException('Username already taken');
+    if (!isClean(dto.username)) throw new ConflictException('Please choose another username');
+    try {
+      const user = await this.prisma.user.create({
+        data: {
+          email: dto.email.toLowerCase(), username: dto.username, passwordHash: await bcrypt.hash(dto.password, 11), adultAt: new Date(),
+        },
+      });
+      return this.session(user.id);
+    } catch (e) {
+      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
+        throw new ConflictException(
+          String(e.meta?.target).includes('email') ? 'That email already has an account' : 'That username is taken',
+        );
+      }
+      throw e;
     }
-
-    const passwordHash = await bcrypt.hash(dto.password, 12);
-
-    const user = await this.prisma.user.create({
-      data: {
-        email: dto.email.toLowerCase(),
-        username: dto.username,
-        passwordHash,
-      },
-      include: { creature: true },
-    });
-
-    const tokens = await this.generateTokens(user.id, user.email);
-
-    return {
-      user: this.sanitizeUser(user),
-      tokens,
-    };
   }
 
   async login(email: string, password: string) {
-    const user = await this.prisma.user.findUnique({
-      where: { email: email.toLowerCase() },
-      include: { creature: true },
-    });
-
-    if (!user || !await bcrypt.compare(password, user.passwordHash)) {
-      throw new UnauthorizedException('Invalid credentials');
-    }
-
-    if (user.isBanned) {
-      throw new UnauthorizedException('Account banned');
-    }
-
-    // Update last seen
-    await this.prisma.user.update({
-      where: { id: user.id },
-      data: { lastSeenAt: new Date(), isOnline: true },
-    });
-
-    const tokens = await this.generateTokens(user.id, user.email);
-
-    return {
-      user: this.sanitizeUser(user),
-      tokens,
-    };
+    const user = await this.prisma.user.findUnique({ where: { email: email.toLowerCase() } });
+    const ok = await bcrypt.compare(password, user?.passwordHash ?? NOBODY);
+    if (!user || !ok) throw new UnauthorizedException('Wrong email or password');
+    if (user.isBanned) throw new UnauthorizedException('This account is banned');
+    return this.session(user.id);
   }
 
-  async refreshTokens(refreshToken: string) {
+  async refresh(token: string) {
     try {
-      const payload = this.jwt.verify(refreshToken, {
-        secret: this.config.get('jwt.refreshSecret'),
-      });
-
-      const user = await this.prisma.user.findUnique({
-        where: { id: payload.sub },
-      });
-
-      if (!user) throw new UnauthorizedException();
-
-      return this.generateTokens(user.id, user.email);
+      const { sub } = await this.jwt.verifyAsync(token, { secret: this.config.get('jwt.refreshSecret') });
+      return await this.session(sub);
     } catch {
-      throw new UnauthorizedException('Invalid refresh token');
+      throw new UnauthorizedException('Please sign in again');
     }
   }
 
-  async getMe(userId: string) {
+  async me(id: string) {
     const user = await this.prisma.user.findUnique({
-      where: { id: userId },
-      include: {
-        creature: {
-          include: {
-            alliances: {
-              select: { allyId: true },
-            },
-          },
-        },
-      },
+      where: { id },
+      select: { id: true, username: true, email: true, isBanned: true, adultAt: true, creature: { select: { id: true } } },
     });
-
-    if (!user) throw new UnauthorizedException();
-
-    return this.sanitizeUser(user);
+    if (!user || user.isBanned) throw new UnauthorizedException();
+    return { id: user.id, username: user.username, email: user.email, hasCreature: !!user.creature, adult: !!user.adultAt };
   }
 
-  async logout(userId: string) {
-    await this.prisma.user.update({
-      where: { id: userId },
-      data: { isOnline: false },
-    });
+  /** For accounts from before we asked. */
+  async confirmAdult(id: string) {
+    await this.prisma.user.updateMany({ where: { id, adultAt: null }, data: { adultAt: new Date() } });
+    return this.me(id);
   }
 
-  async validateUser(userId: string) {
-    return this.prisma.user.findUnique({
-      where: { id: userId },
-      select: { id: true, email: true, username: true, isBanned: true },
-    });
-  }
-
-  private async generateTokens(userId: string, email: string) {
-    const payload = { sub: userId, email };
-
-    const [accessToken, refreshToken] = await Promise.all([
-      this.jwt.signAsync(payload, {
-        secret: this.config.get('jwt.secret'),
-        expiresIn: this.config.get('jwt.expiresIn'),
-      }),
-      this.jwt.signAsync(payload, {
-        secret: this.config.get('jwt.refreshSecret'),
-        expiresIn: this.config.get('jwt.refreshExpiresIn'),
-      }),
-    ]);
-
-    return { accessToken, refreshToken };
-  }
-
-  private sanitizeUser(user: any) {
-    const { passwordHash, ...rest } = user;
-    void passwordHash;
-
-    if (rest.creature) {
-      const { encryptedApiKey, ...creatureRest } = rest.creature;
-      void encryptedApiKey;
-      rest.creature = {
-        ...creatureRest,
-        alliances: rest.creature.alliances?.map((a: any) => a.allyId) ?? [],
-      };
-    }
-
-    return rest;
+  private async session(id: string) {
+    const user = await this.me(id);
+    const sign = (secret: string, expiresIn: string) =>
+      this.jwt.signAsync({ sub: id }, { secret: this.config.get(secret), expiresIn: this.config.get(expiresIn) });
+    return {
+      user,
+      accessToken: await sign('jwt.secret', 'jwt.expiresIn'),
+      refreshToken: await sign('jwt.refreshSecret', 'jwt.refreshExpiresIn'),
+    };
   }
 }

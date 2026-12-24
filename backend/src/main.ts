@@ -1,48 +1,23 @@
-import { NestFactory } from '@nestjs/core';
+// First import on purpose: gateway decorators read process.env while modules load
+import { config } from 'dotenv';
+config();
 import { ValidationPipe } from '@nestjs/common';
-import { AppModule } from './app.module';
-import helmet from 'helmet';
+import { NestFactory } from '@nestjs/core';
+import { NestExpressApplication } from '@nestjs/platform-express';
 import compression from 'compression';
-import cookieParser from 'cookie-parser';
+import helmet from 'helmet';
+import { AppModule } from './app.module';
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule, {
-    logger: ['error', 'warn', 'log'],
-  });
-
-  // Security
-  app.use(helmet({
-    contentSecurityPolicy: false, // Allow Phaser WebGL
-    crossOriginEmbedderPolicy: false,
-  }));
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, { logger: ['error', 'warn', 'log'] });
+  app.set('trust proxy', 1); // nginx or the Vite proxy sits in front
+  app.use(helmet());
   app.use(compression());
-  app.use(cookieParser());
-
-  // CORS
-  app.enableCors({
-    origin: process.env.FRONTEND_URL ?? 'http://localhost:3000',
-    credentials: true,
-    methods: ['GET', 'POST', 'PATCH', 'DELETE', 'PUT', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
-  });
-
-  // Global pipes
-  app.useGlobalPipes(
-    new ValidationPipe({
-      whitelist: true,
-      forbidNonWhitelisted: true,
-      transform: true,
-      transformOptions: { enableImplicitConversion: true },
-    }),
-  );
-
-  // API prefix
+  app.enableCors({ origin: process.env.FRONTEND_URL ?? 'http://localhost:3001' });
+  app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
   app.setGlobalPrefix('api');
-
-  const port = process.env.PORT ?? 4000;
-  await app.listen(port);
-  console.log(`🚀 Creature World Backend running on port ${port}`);
-  console.log(`🌍 Environment: ${process.env.NODE_ENV ?? 'development'}`);
+  app.enableShutdownHooks();
+  await app.listen(process.env.PORT ?? 4000);
 }
 
-bootstrap();
+void bootstrap();

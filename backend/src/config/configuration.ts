@@ -1,46 +1,36 @@
+const DEV_SECRET = 'dev-only-secret-do-not-use-in-production';
+
+/** Secrets may fall back to a dev value locally, never in production. */
+function secret(name: string): string {
+  const value = process.env[name];
+  if (value) return value;
+  if (process.env.NODE_ENV === 'production') throw new Error(`${name} must be set in production`);
+  return `${DEV_SECRET}:${name}`;
+}
+
+const int = (name: string, fallback: number) => {
+  const n = Number.parseInt(process.env[name] ?? '', 10);
+  return Number.isFinite(n) ? n : fallback;
+};
+
 export default () => ({
-  port: parseInt(process.env.PORT ?? '4000', 10),
-  nodeEnv: process.env.NODE_ENV ?? 'development',
-  frontendUrl: process.env.FRONTEND_URL ?? 'http://localhost:3000',
-
-  database: {
-    url: process.env.DATABASE_URL ?? 'postgresql://postgres:postgres@localhost:5432/creature_world',
-  },
-
+  frontendUrl: process.env.FRONTEND_URL ?? 'http://localhost:3001',
   redis: {
     host: process.env.REDIS_HOST ?? 'localhost',
-    port: parseInt(process.env.REDIS_PORT ?? '6379', 10),
-    password: process.env.REDIS_PASSWORD,
+    port: int('REDIS_PORT', 6379),
+    password: process.env.REDIS_PASSWORD || undefined,
   },
-
   jwt: {
-    secret: process.env.JWT_SECRET ?? 'change-this-in-production-very-long-secret',
+    secret: secret('JWT_SECRET'),
     expiresIn: process.env.JWT_EXPIRES_IN ?? '1h',
-    refreshSecret: process.env.JWT_REFRESH_SECRET ?? 'change-this-refresh-secret-also',
+    refreshSecret: secret('JWT_REFRESH_SECRET'),
     refreshExpiresIn: process.env.JWT_REFRESH_EXPIRES_IN ?? '30d',
   },
-
-  encryption: {
-    key: process.env.ENCRYPTION_KEY ?? 'change-this-32-char-aes-key-prod!',
-  },
-
-  llm: {
-    promptCooldownHours: parseInt(process.env.PROMPT_COOLDOWN_HOURS ?? '4', 10),
-    maxPromptLength: parseInt(process.env.MAX_PROMPT_LENGTH ?? '2000', 10),
-    maxActionsPerPlan: parseInt(process.env.MAX_ACTIONS_PER_PLAN ?? '20', 10),
-  },
-
-  simulation: {
-    tickRateHz: parseInt(process.env.SIMULATION_TICK_HZ ?? '10', 10),
-    maxActiveCreatures: parseInt(process.env.MAX_ACTIVE_CREATURES ?? '5000', 10),
-  },
-
-  world: {
-    chunkSize: parseInt(process.env.CHUNK_SIZE ?? '64', 10),
-    tileSize: parseInt(process.env.TILE_SIZE ?? '32', 10),
-  },
-
-  throttle: {
-    limit: parseInt(process.env.THROTTLE_LIMIT ?? '60', 10),
-  },
+  encryptionKey: secret('ENCRYPTION_KEY'),
+  promptCooldownMinutes: int('PROMPT_COOLDOWN_MINUTES', 240),
+  tickHz: int('SIMULATION_TICK_HZ', 10),
+  wildCreatures: int('WILD_CREATURES', 14),
+  /** Seconds per creation on stage, for voting, and to let running builds finish */
+  showdown: { reveal: int('SHOWDOWN_REVEAL_SECONDS', 12), vote: int('SHOWDOWN_VOTE_SECONDS', 60), finish: int('SHOWDOWN_FINISH_SECONDS', 90) },
+  contest: { buildMinutes: int('CONTEST_BUILD_MINUTES', 5 * 1440), voteMinutes: int('CONTEST_VOTE_MINUTES', 2 * 1440) },
 });

@@ -1,4 +1,4 @@
-import type { Showdown, AssetInfo, BuildView, ChunkPayload, Contest, CreatureView, PastContest, Placement, PlotInfo, Me, Memory, TopBiome, User, WorldEvent } from '../types';
+import type { CrewRun, Showdown, AssetInfo, BuildView, ChunkPayload, Contest, CreatureView, PastContest, Placement, PlotInfo, Me, Memory, TopBiome, User, WorldEvent } from '../types';
 
 const KEY = 'creature-world';
 export interface Tokens { accessToken: string; refreshToken: string }
@@ -90,7 +90,9 @@ export const api = {
   scene: (at: string) => call<{ version: number; shape: number; place: Record<string, Placement> }>('GET', `${at}/scene`),
   shelf: () => call<string[]>('GET', '/plots/shelf'),
   site: () => call<BuildView>('GET', '/build'),
-  build: (text: string, reviews: number) => call<BuildView>('POST', '/build', { text, reviews }),
+  build: (text: string, reviews: number, crew = false) => call<BuildView>('POST', '/build', { text, reviews, crew }),
+  crewRuns: () => call<CrewRun[]>('GET', '/build/runs'),
+  crewRun: (id: string) => call<CrewRun>('GET', `/build/runs/${id}`),
   stopBuild: () => call<void>('POST', '/build/stop'),
   addPart: (what: { shelf?: string; asset?: string }) => call<BuildView>('POST', '/build/parts', what),
   copyPart: (name: string) => call<BuildView>('POST', `/build/parts/${encodeURIComponent(name)}/copy`),

@@ -10,7 +10,7 @@ import { isClean, label } from '../common/text';
 import { PrismaService } from '../database/prisma.service';
 import { SimulationService } from '../simulation/simulation.service';
 import { Credit, plotInfo, PlotInfo, WorldService } from '../world/world.service';
-import { AssetInfo, estimate, Place, Placement } from './design';
+import { AssetInfo, estimate, estimateCrew, Place, Placement } from './design';
 import { BadFile, readGlb, Tri, writeGlb } from './glb';
 import { toColor } from './materials';
 import { SHELF } from './models';
@@ -18,7 +18,11 @@ import { render, Side } from './picture';
 import { build, mapModels, Part, Parts } from './shapes';
 import { PALETTES, TEMPLATES } from './templates';
 
+/** The crew at work, as the owner sees it */
+export interface CrewView { agents: { id: string; role: string; state: string; parts: string[] }[]; calls: number; most: number; score: number | null; picture: string | null }
+
 const KEEP_VERSIONS = 40;
+const KEEP_RUNS = 12;
 const MAX_PARTS = 120;
 export const MAX_ASSETS = 30;
 export const MAX_FILE = 16 * 1024 * 1024;
@@ -40,7 +44,7 @@ const handMatrix = (pivot: THREE.Vector3, h: Placement = {}) => {
 @Injectable()
 export class BuildService implements OnApplicationBootstrap {
   /** Plots with a running job, and whether the owner asked it to stop */
-  readonly busy = new Map<string, { stop: boolean }>();
+  readonly busy = new Map<string, { stop: boolean; crew?: CrewView }>();
   private readonly thumbs = new Map<string, { version: number; png: Buffer }>();
   /** Writes to one plot happen one after another */
   private readonly queues = new Map<string, Promise<unknown>>();
@@ -112,8 +116,9 @@ export class BuildService implements OnApplicationBootstrap {
     ]);
     const chars = JSON.stringify(p.parts).length;
     return {
-      plot: this.infoOf(p), busy: this.busy.has(p.id), canUndo: versions > 0, parts: Object.keys(p.parts as object), messages: messages.reverse(), assets,
+      plot: this.infoOf(p), busy: this.busy.has(p.id), crew: this.busy.get(p.id)?.crew ?? null, canUndo: versions > 0, parts: Object.keys(p.parts as object), messages: messages.reverse(), assets,
       estimates: creature.llmProvider === 'instinct' ? null : [0, 1, 2].map((r) => estimate(creature.llmModel, chars, r)),
+      crewEstimate: creature.llmProvider === 'instinct' ? null : estimateCrew(creature.llmModel, chars),
     };
   }
 
@@ -153,14 +158,16 @@ export class BuildService implements OnApplicationBootstrap {
     return this.view(ownerId);
   }
 
-  async request(ownerId: string, text: string, reviews: number) {
+  async request(ownerId: string, text: string, reviews: number, crew = false) {
     if (!isClean(text)) throw new BadRequestException('Please keep it friendly');
     const p = await this.mine(ownerId);
+    if (this.busy.has(p.id)) throw new ConflictException('Your builder is still working on the last request');
+    if (crew && !(await this.prisma.creature.count({ where: { id: p.creatureId, llmProvider: { not: 'instinct' } } }))) throw new BadRequestException('A crew needs a real AI model. Connect one in Settings');
     if (this.busy.has(p.id)) throw new ConflictException('Your builder is still working on the last request');
     this.busy.set(p.id, { stop: false });
     try {
       await this.prisma.buildMessage.create({ data: { plotId: p.id, role: 'you', text } });
-      await this.jobs.add('build', { plotId: p.id, text, reviews }, { attempts: 1, removeOnComplete: true, removeOnFail: true });
+      await this.jobs.add('build', { plotId: p.id, text, reviews, crew }, { attempts: 1, removeOnComplete: true, removeOnFail: true });
     } catch (e) {
       this.busy.delete(p.id);
       throw e;
@@ -172,6 +179,28 @@ export class BuildService implements OnApplicationBootstrap {
   async stop(ownerId: string) {
     const job = this.busy.get((await this.mine(ownerId)).id);
     if (job) job.stop = true;
+  }
+
+  // ── The crew's log ────────────────────────────────────────
+
+  async runs(ownerId: string) {
+    const p = await this.mine(ownerId);
+    return this.prisma.agentRun.findMany({ where: { plotId: p.id, finishedAt: { not: null } }, orderBy: { createdAt: 'desc' }, take: KEEP_RUNS });
+  }
+  async run(ownerId: string, id: string) {
+    const p = await this.mine(ownerId);
+    const run = await this.prisma.agentRun.findFirst({ where: { id, plotId: p.id }, include: { steps: { orderBy: { n: 'asc' }, select: { id: true, n: true, agent: true, role: true, tool: true, text: true, ok: true, score: true, tokensIn: true, tokensOut: true, ms: true } } } });
+    if (!run) throw new NotFoundException('That run is no longer kept');
+    return run;
+  }
+  async stepPicture(id: string) {
+    const s = await this.prisma.agentStep.findUnique({ where: { id }, select: { picture: true } });
+    if (!s?.picture) throw new NotFoundException('There is no picture here');
+    return s.picture;
+  }
+  async forgetRuns(plotId: string) {
+    const old = await this.prisma.agentRun.findMany({ where: { plotId }, orderBy: { createdAt: 'desc' }, skip: KEEP_RUNS, select: { id: true } });
+    if (old.length) await this.prisma.agentRun.deleteMany({ where: { id: { in: old.map((r) => r.id) } } });
   }
 
   // ── By hand ───────────────────────────────────────────────

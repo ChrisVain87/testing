@@ -39,6 +39,34 @@ A failed order does not count. Builds still running when time is up get 90 secon
 
 The game is made for **people of 18 and older**. Everyone declares that once; it is not verified.
 
+## Crews
+
+Choose **Crew** in the studio and your creature becomes a boss: a director divides the work, up to five helpers model their own parts at the same time, and an independent judge looks at the result. Weak parts go back to whoever made them, for two rounds at most, and only real improvements are kept.
+
+```
+request → director → helpers side by side → merge → measure + judge → done
+                         ↑________ only the weak parts ________|
+```
+
+Everything runs inside one harness, `backend/src/agents/harness.ts`:
+
+- An agent is data, never code: a role, instructions, tools, parts and a budget
+- Helpers get at most what their boss has: no extra tools, calls or tokens, and never the right to judge
+- Every part has one owner; whatever a helper sends beyond its own parts is thrown away
+- The most a call can cost is set aside before it starts, so helpers working side by side cannot overspend together. Input is estimated, so the limit can be off by a little
+- Measurements come before opinions: parts that hang in the air, are empty or stick out cost points, whatever the judge says
+
+A run is limited to 13 calls and 220,000 tokens, plus 4 calls and 60,000 tokens for the judge. A run does not survive a server restart; what was built until then does. "See what your crews did" shows the last twelve runs step by step.
+
+**Is a crew worth it?** Measure it with your own key. This makes the same ten requests both ways and writes a page where you pick the better one without knowing which is which:
+
+```bash
+cd backend
+CREW_API_KEY=your-key npm run crew:compare -- anthropic claude-opus-5-6
+```
+
+It first shows what it will cost and stops there; add `--yes` to go ahead, and `--only 3` for a cheaper first try.
+
 ## Hearts, remixes and contests
 
 **Hearts:** one per player per creation, not for your own. The gallery sorts by them.
@@ -61,6 +89,7 @@ Drag to move around, right-drag or shift-drag to turn, scroll or pinch to zoom, 
 | `backend/src/build/design.ts` | What the model is told, and how its answer is read |
 | `backend/src/build/glb.ts`, `picture.ts` | Writes and strictly checks glTF; a small software renderer that gives the model eyes and makes previews |
 | `backend/src/build/templates.ts` | Eight hand-written designs, used by Instinct and the wild creatures |
+| `backend/src/agents` | The agent harness, the crew, the inspector that measures creations, and the comparison |
 | `backend/src/showdown` | Rooms, rounds, votes and themes |
 | `backend/src/contest` | The contest clock, entries, judging and prizes |
 | `backend/src/llm`, `simulation`, `world`, `realtime` | Creature plans, the 10 Hz simulation with A*, seeded terrain, sockets per map chunk |

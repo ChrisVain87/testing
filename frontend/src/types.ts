@@ -75,6 +75,11 @@ export interface Showdown {
 }
 export interface BuildMessage { id: string; role: 'you' | 'builder'; text: string; tokensIn: number; tokensOut: number; createdAt: string }
 export interface Estimate { tokensIn: number; tokensOut: [number, number]; dollars: [number, number] | null }
+export interface CrewView { agents: { id: string; role: string; state: 'waiting' | 'working' | 'done' | 'failed'; parts: string[] }[]; calls: number; most: number; score: number | null; picture: string | null }
+export interface CrewRun {
+  id: string; request: string; title: string | null; ended: string | null; first: number | null; score: number | null; verdict: string | null; calls: number; tokensIn: number; tokensOut: number; createdAt: string;
+  steps?: { id: string; n: number; agent: string; role: string; tool: string; text: string; ok: boolean; score: number | null; tokensIn: number; tokensOut: number; ms: number }[];
+}
 export interface BuildView {
-  plot: PlotInfo; busy: boolean; canUndo: boolean; parts: string[]; messages: BuildMessage[]; assets: AssetInfo[]; added?: string; estimates: Estimate[] | null;
+  plot: PlotInfo; busy: boolean; canUndo: boolean; parts: string[]; messages: BuildMessage[]; assets: AssetInfo[]; added?: string; estimates: Estimate[] | null; crewEstimate: Estimate | null; crew: CrewView | null;
 }

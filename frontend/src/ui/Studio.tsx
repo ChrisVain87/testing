@@ -4,12 +4,14 @@ import { go, heart, leave, openStudio, remix, share, visitSlug, toast, useGame, 
 import type { BuildView, Contest, Estimate, Placement } from '../types';
 import { ACCEPT } from '../world/formats';
 import type { Tool } from '../world/view';
+import { CrewAtWork, CrewLog } from './Crew';
 import { countdown, Icon, Medals, Note, Portrait, useNow } from './bits';
 
 const LEVELS = [
   { name: 'Sketch', text: 'One go' },
   { name: 'Careful', text: 'Checks its work once' },
   { name: 'Masterpiece', text: 'Checks its work twice' },
+  { name: 'Crew', text: 'A director, helpers and a judge. Best for something big' },
 ];
 const STARTERS = ['A castle with a moat', 'A lighthouse on an island', 'A treehouse in a giant oak', 'A pirate ship in full sail', 'A temple garden with cherry trees', 'A friendly dragon'];
 
@@ -25,6 +27,7 @@ function Ask() {
   const [text, setText] = useState('');
   const [level, setLevel] = useState(1);
   const [error, setError] = useState('');
+  const [log, setLog] = useState(false);
   const end = useRef<HTMLDivElement>(null);
   const count = site!.messages.length;
   useEffect(() => { end.current?.scrollIntoView({ block: 'end' }); }, [count, stage]);
@@ -35,7 +38,7 @@ function Ask() {
     if (wish.trim().length < 3) return;
     setError('');
     try {
-      const next = await api.build(wish.trim(), real ? level : 0);
+      const next = await api.build(wish.trim(), real && level < 3 ? level : 0, real && level === 3);
       useGame.setState({ site: next, stage: 'designing' });
       setText('');
     } catch (err) {
@@ -43,6 +46,7 @@ function Ask() {
     }
   };
   const busy = site!.busy;
+  if (log) return <CrewLog close={() => setLog(false)} />;
   return (
     <>
       <div className="talk">
@@ -59,24 +63,25 @@ function Ask() {
             {m.tokensOut > 0 && <small>{(m.tokensIn + m.tokensOut).toLocaleString('en')} tokens used</small>}
           </div>
         ))}
-        {busy && (
+        {busy && site!.crew ? <CrewAtWork crew={site!.crew} /> : busy && (
           <p className="thinking">
             {stage.startsWith('reviewing') ? `Walking around it, ${stage.replace('reviewing', 'look')}` : 'Drawing up a plan'}<i /><i /><i />
           </p>
         )}
+        {!busy && real && count > 0 && <button className="link small" onClick={() => setLog(true)}>See what your crews did</button>}
         <div ref={end} />
       </div>
       <form className="compose" onSubmit={send}>
         {error && <Note>{error}</Note>}
-        <textarea rows={3} maxLength={2000} value={text} onChange={(e) => setText(e.target.value)} aria-label="What to build or change"
+        {!(busy && site!.crew) && <textarea rows={3} maxLength={2000} value={text} onChange={(e) => setText(e.target.value)} aria-label="What to build or change"
           placeholder={count ? 'Make the roof blue, add a pond…' : 'Describe what you want to see here'}
-          onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send(); } }} />
-        {real ? (
+          onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send(); } }} />}
+        {busy && site!.crew ? null : real ? (
           <>
-            <div className="levels" role="radiogroup" aria-label="How much care">
+            <div className="levels four" role="radiogroup" aria-label="How much care">
               {LEVELS.map((l, i) => <button type="button" key={l.name} role="radio" aria-checked={level === i} title={l.text} onClick={() => setLevel(i)}>{l.name}</button>)}
             </div>
-            <small className="dim">{LEVELS[level].text}. {forecast(site!.estimates![level])}.</small>
+            <small className="dim">{LEVELS[level].text}. {forecast(level === 3 ? site!.crewEstimate! : site!.estimates![level])}.</small>
           </>
         ) : <small className="dim">Instinct knows eight designs by heart and always starts over. Connect a real model in Settings to build anything you can describe, and change it step by step.</small>}
         {busy

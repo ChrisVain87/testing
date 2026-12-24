@@ -63,13 +63,13 @@ export class LlmService {
   }
 
   /** Like ask, but with pictures and room for a long answer. Reports what it cost. */
-  async design(provider: Provider, model: string, sealedKey: string, system: string, text: string, pictures: Buffer[]) {
+  async design(provider: Provider, model: string, sealedKey: string, system: string, text: string, pictures: Buffer[], most?: number) {
     const apiKey = decrypt(sealedKey, this.config.getOrThrow('encryptionKey'));
     const images = pictures.map((p) => p.toString('base64'));
     if (provider === 'anthropic') {
       const message = await new Anthropic({ apiKey, maxRetries: 1 }).messages.stream({
         model,
-        max_tokens: 32000,
+        max_tokens: most ?? 32_000,
         system: [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }],
         messages: [{ role: 'user', content: [
           ...images.map((data) => ({ type: 'image' as const, source: { type: 'base64' as const, media_type: 'image/png' as const, data } })),
@@ -91,6 +91,8 @@ export class LlmService {
         { type: 'text' as const, text },
       ] }],
       response_format: { type: 'json_object' },
+      // Grok and Gemini still use the older name
+      ...(most && (provider === 'openai' ? { max_completion_tokens: most } : { max_tokens: most })),
     });
     if (r.choices[0]?.finish_reason === 'length') throw new Error('The design became too long to finish. Ask for it in smaller steps');
     return { reply: r.choices[0]?.message?.content ?? '', tokensIn: r.usage?.prompt_tokens ?? 0, tokensOut: r.usage?.completion_tokens ?? 0 };

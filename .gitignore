@@ -54,3 +54,6 @@ redis_data/
 .turbo/
 .cache/
 .parcel-cache/
+
+# Pictures made by crew:compare
+backend/compare/

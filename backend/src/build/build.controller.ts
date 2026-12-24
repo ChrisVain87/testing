@@ -22,6 +22,11 @@ class RequestDto {
   @Min(0)
   @Max(2)
   reviews: number;
+
+  /** Let a crew of helpers do it, instead of one builder */
+  @IsOptional()
+  @IsBoolean()
+  crew?: boolean;
 }
 class ArrangeDto {
   /** Moved by, in units */
@@ -57,7 +62,13 @@ export class BuildController {
 
   @Post()
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
-  request(@Req() req: Authed, @Body() dto: RequestDto) { return this.builds.request(req.user.id, dto.text, dto.reviews); }
+  request(@Req() req: Authed, @Body() dto: RequestDto) { return this.builds.request(req.user.id, dto.text, dto.reviews, dto.crew ?? false); }
+
+  @Get('runs')
+  runs(@Req() req: Authed) { return this.builds.runs(req.user.id); }
+
+  @Get('runs/:id')
+  run(@Req() req: Authed, @Param('id', ParseUUIDPipe) id: string) { return this.builds.run(req.user.id, id); }
 
   @Post('stop')
   @HttpCode(204)
@@ -136,6 +147,10 @@ export class PlotsController {
   /** Trees, rocks and small buildings for the landscape, one node each. */
   @Get('landscape.glb')
   landscape(@Res() res: Response) { sendGlb(res, SCENERY, 'public, max-age=300'); }
+
+  /** What the judge of a crew saw. The id cannot be guessed. */
+  @Get('steps/:id/picture.png')
+  async stepPicture(@Param('id', ParseUUIDPipe) id: string, @Res() res: Response) { res.type('png').set('Cache-Control', 'private, max-age=86400').send(await this.builds.stepPicture(id)); }
 
   /** The twelve species: a body and a pair of eyes each. */
   @Get('species.glb')

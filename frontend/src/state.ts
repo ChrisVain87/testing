@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { api, getToken, setTokens, type Tokens } from './net/api';
 import { reconnect, socket } from './net/socket';
-import type { BuildMessage, BuildView, Contest, CreatureView, Showdown, Me, User, PlotInfo, Vitals, WorldEvent } from './types';
+import type { BuildMessage, BuildView, CrewView, Contest, CreatureView, Showdown, Me, User, PlotInfo, Vitals, WorldEvent } from './types';
 import type { TileInfo, WorldView } from './world/view';
 
 export type Panel = 'prompt' | 'journal' | 'news' | 'ranking' | 'contest' | 'showdown' | 'gallery' | 'settings' | null;
@@ -256,11 +256,14 @@ socket.on('event', (e: WorldEvent) => {
   set((s) => ({ feed: [e, ...s.feed].slice(0, 60) }));
   if (e.creatureId === me?.id && get().phase !== 'showdown') toast(e.text, 'good');
 });
-socket.on('build', (e: { stage: string; round?: number; of?: number; message?: BuildMessage }) => {
+socket.on('build', (e: { stage: string; round?: number; of?: number; message?: BuildMessage; crew?: CrewView }) => {
   if (e.message) {
     const m = e.message;
     if (get().phase !== 'studio') toast(m.text, 'good');
     set((s) => (s.site && !s.site.messages.some((o) => o.id === m.id) ? { site: { ...s.site, messages: [...s.site.messages, m] } } : s));
+  } else if (e.crew) {
+    const { crew } = e;
+    set((s) => ({ stage: 'crew', site: s.site && { ...s.site, busy: true, crew } }));
   } else if (e.stage === 'done') {
     set({ stage: '' });
     void refreshSite();

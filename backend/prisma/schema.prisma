@@ -217,6 +217,7 @@ model Plot {
   remixedBy  Remix[]
   history    PlotVersion[]
   messages   BuildMessage[]
+  runs       AgentRun[]
 
   @@unique([chunkX, chunkY])
 }
@@ -327,4 +328,44 @@ model Rating {
   stars   Int
 
   @@id([entryId, userId])
+}
+
+/// One request handled by a crew, kept so the owner can see who did what
+model AgentRun {
+  id         String      @id @default(uuid())
+  plot       Plot        @relation(fields: [plotId], references: [id], onDelete: Cascade)
+  plotId     String
+  request    String
+  title      String?
+  ended      String?
+  first      Float?
+  score      Float?
+  verdict    String?
+  calls      Int         @default(0)
+  tokensIn   Int         @default(0)
+  tokensOut  Int         @default(0)
+  createdAt  DateTime    @default(now())
+  finishedAt DateTime?
+  steps      AgentStep[]
+
+  @@index([plotId, createdAt])
+}
+
+model AgentStep {
+  id        String   @id @default(uuid())
+  run       AgentRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+  runId     String
+  n         Int
+  agent     String
+  role      String
+  tool      String
+  text      String
+  ok        Boolean
+  score     Float?
+  tokensIn  Int
+  tokensOut Int
+  ms        Int
+  picture   Bytes?
+
+  @@index([runId, n])
 }

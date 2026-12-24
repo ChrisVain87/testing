@@ -126,3 +126,13 @@ export function estimate(model: string | null, programChars: number, reviews: nu
   const dollars = (out: number) => (price ? (tokensIn * price[0] + out * price[1]) / 1e6 : null);
   return { tokensIn, tokensOut: [low, high], dollars: price ? [dollars(low), dollars(high)] : null };
 }
+
+/** The same for a crew: a director, three to five helpers, a judge, and up to two rounds of mending. */
+export function estimateCrew(model: string | null, programChars: number) {
+  const program = programChars / 2.6;
+  const tokensIn = Math.round(6 * 4900 + program * 2 + 4 * 3200);
+  const [low, high] = [12_000, 70_000];
+  const price = model ? PRICES[model] : undefined;
+  const dollars = (out: number) => (price ? (tokensIn * price[0] + out * price[1]) / 1e6 : null);
+  return { tokensIn, tokensOut: [low, high], dollars: price ? [dollars(low), dollars(high)] : null };
+}
